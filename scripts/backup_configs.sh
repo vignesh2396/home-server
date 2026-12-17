@@ -18,17 +18,14 @@ ARCHIVE="${BACKUP_DIR}/homeserver-configs-${STAMP}.tar.gz"
 mkdir -p "$BACKUP_DIR"
 chmod 0700 "$BACKUP_DIR"
 
+# Lean profile configs only (archived features stay in repo but are not backed up/deployed).
 CANDIDATES=(
     "${TARGET_HOME}/dashboard_config.json"
     "${TARGET_HOME}/dashboard_events.json"
     "${TARGET_HOME}/.config/autostart/dashboard.desktop"
     "/etc/vickyhome-tgbot.conf"
     "/etc/vickyhome-alerts.conf"
-    "/etc/vickyhome-cinema.conf"
-    "/var/lib/vickyhome-cinema/progress.json"
-    "/etc/default/copyparty"
-    "/etc/samba/smb.conf"
-    "/etc/udev/rules.d/99-auto-usb-mount.rules"
+    "/etc/vickyhome-ai-healer.conf"
     "/etc/udev/rules.d/99-usb-webcam-power.rules"
 )
 

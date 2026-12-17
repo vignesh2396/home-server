@@ -110,11 +110,51 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "scripts" / "health_watchdog.sh",
             REPO_ROOT / "scripts" / "backup_configs.sh",
             REPO_ROOT / "scripts" / "update.sh",
+            REPO_ROOT / "scripts" / "install_ai_healer.sh",
+            REPO_ROOT / "scripts" / "disk_optimize.sh",
+            REPO_ROOT / "scripts" / "optimize_server.sh",
         ]
         for p in sh_files:
             raw = p.read_bytes()
             self.assertTrue(raw.startswith(b"#!/bin/bash\n"), f"{p.name} must start with LF #!/bin/bash")
             self.assertNotIn(b"\r\n", raw, f"{p.name} contains CRLF line endings")
+
+    def test_lean_profile_installer_and_scripts(self):
+        installer = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
+        # Lean profile: archived components are never installed/enabled by the installer
+        for archived in ("filebrowser.service", "copyparty.service", "vickyhome-cinema.service", "smbd", "cockpit", "auto_usb_mount"):
+            self.assertNotIn(archived, installer)
+        for required in (
+            "AdGuardHome",
+            "tailscaled",
+            "ufw",
+            "vickyhome-watchdog.timer",
+            "install_ai_healer.sh",
+            "99-usb-webcam-power.rules",
+            "--allow-wsl",
+        ):
+            self.assertIn(required, installer)
+
+        updater = (REPO_ROOT / "scripts" / "update.sh").read_text(encoding="utf-8")
+        self.assertNotIn("vickyhome-cinema", updater)
+        self.assertIn("vickyhome-ai-healer.py", updater)
+
+        backup = (REPO_ROOT / "scripts" / "backup_configs.sh").read_text(encoding="utf-8")
+        self.assertNotIn("copyparty", backup)
+        self.assertNotIn("smb.conf", backup)
+        self.assertIn("vickyhome-ai-healer.conf", backup)
+
+        watchdog = (REPO_ROOT / "scripts" / "health_watchdog.sh").read_text(encoding="utf-8")
+        self.assertNotIn("vickyhome-cinema.service", watchdog)
+        self.assertNotIn("filebrowser.service", watchdog)
+        self.assertIn("vickyhome-ai-healer.timer", watchdog)
+
+        # Gemini default model is the currently supported alias for new API keys
+        for p in (
+            REPO_ROOT / "config" / "vickyhome-tgbot.conf.example",
+            REPO_ROOT / "config" / "vickyhome-ai-healer.conf.example",
+        ):
+            self.assertIn("GEMINI_MODEL=gemini-flash-latest", p.read_text(encoding="utf-8"))
 
 
 class TestFullStackV19(unittest.TestCase):
@@ -301,8 +341,11 @@ class TestFullStackV19(unittest.TestCase):
         html_s = html_b.decode("utf-8")
         self.assertEqual(code, 200)
         self.assertIn("Wall Dashboard Control v3.0", html_s)
-        self.assertIn("Projector Cinema (:8096)", html_s)
-        self.assertIn("Projector Remote (:8096)", html_s)
+        self.assertIn("AdGuard Home (:8081)", html_s)
+        self.assertIn("Tailscale Admin Console", html_s)
+        # Lean profile: cinema & archived file apps are not exposed in the remote UI
+        for archived in ("Projector Cinema", "Projector Remote", "FileBrowser", "Copyparty", "Cockpit HUD"):
+            self.assertNotIn(archived, html_s)
         self.assertIn("setRotationPaused(false)", html_s)
         self.assertIn("setRotationPaused(true)", html_s)
 
@@ -507,31 +550,48 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("Wall Dashboard v3.0", self.bot.cmd_dash(bot_cfg))
         self.assertIn("Health Score:", self.bot.cmd_health(bot_cfg))
         self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, "newyear"))
+        # First-call robustness: invisible chars / spacing variants from mobile keyboards are normalized
+        self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, "newyear\u200b"))
+        self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, " new year "))
+        self.assertIn("Usage: /celebrate", self.bot.cmd_celebrate(bot_cfg, "not-a-mode"))
         self.assertIn("AUTO", self.bot.cmd_celebrate(bot_cfg, "auto"))
         self.assertIn("paused", self.bot.cmd_pause(bot_cfg).lower())
         self.assertIn("playing", self.bot.cmd_play(bot_cfg).lower())
         self.assertIn("paused", self.bot.cmd_slide(bot_cfg, "pause").lower())
         self.assertIn("playing", self.bot.cmd_slide(bot_cfg, "play").lower())
         self.assertIn("Switched to slide 3", self.bot.cmd_slide(bot_cfg, "system"))
+        # Lean profile: archived Server Photos slide is not reachable through the bot
+        self.assertIn("Unknown slide", self.bot.cmd_slide(bot_cfg, "photos"))
+        self.assertIn("1-6", self.bot.cmd_slide(bot_cfg, ""))
         self.assertIn("Theme set to OLED", self.bot.cmd_theme(bot_cfg, "oled"))
         self.assertIn("Banner displayed", self.bot.cmd_banner(bot_cfg, "!Movie starting"))
         self.assertIn("Brightness set to 65%", self.bot.cmd_brightness(bot_cfg, "65"))
         self.assertIn("Timer started", self.bot.cmd_timer(bot_cfg, "5"))
         self.assertIn("Timer canceled", self.bot.cmd_timer(bot_cfg, "cancel"))
         self.assertIn("Night Clock ON", self.bot.cmd_night(bot_cfg, "on"))
-        self.assertIn("Projector Cinema v2.0", self.bot.cmd_cinema(bot_cfg, ""))
-        self.assertIn("Play", self.bot.cmd_cinema(bot_cfg, "play"))
-        self.assertIn("Pause", self.bot.cmd_cinema(bot_cfg, "pause"))
-        self.assertIn("Cinema Mode OFF", self.bot.cmd_cinema(bot_cfg, "off"))
 
         dash_kb = json.dumps(self.bot.build_dash_keyboard())
         self.assertIn("dash:play", dash_kb)
         self.assertIn("dash:pause", dash_kb)
         self.assertIn("cel:newyear", dash_kb)
         self.assertIn("heal:check", dash_kb)
-        cin_kb = json.dumps(self.bot.build_cinema_keyboard())
-        self.assertIn("cin:play", cin_kb)
-        self.assertIn("cin:pause", cin_kb)
+        self.assertIn("sec:on", dash_kb)
+        # Lean profile: cinema & archived apps are not exposed in bot UI
+        self.assertNotIn("cin:", dash_kb)
+        self.assertNotIn("dash:p6", dash_kb)
+        self.assertFalse(hasattr(self.bot, "cmd_cinema"))
+        self.assertFalse(hasattr(self.bot, "build_cinema_keyboard"))
+        help_txt = self.bot.cmd_help(bot_cfg)
+        self.assertNotIn("/cinema", help_txt)
+        self.assertIn("/menu", help_txt)
+        # Health service list trimmed to lean profile
+        svc_pairs = dict(self.bot.MONITORED_SERVICES)
+        for archived in ("Projector Cinema", "Copyparty", "FileBrowser", "Samba SMB", "Samba NMB"):
+            self.assertNotIn(archived, svc_pairs)
+        self.assertIn("AI Healer", svc_pairs)
+        self.assertIn("Watchdog", svc_pairs)
+        self.assertIn("AdGuardHome", svc_pairs)
+        self.assertIn("Tailscale", svc_pairs)
 
     def test_ai_healer_safety_failover_and_cooldowns(self):
         healer = _load_module("ai_healer_test", REPO_ROOT / "scripts" / "vickyhome-ai-healer.py")

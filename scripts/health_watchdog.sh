@@ -82,15 +82,14 @@ ${body}" \
 }
 
 # 1. Self-heal enabled core services ONLY if they entered a failed state (rate-limited)
+# Lean profile units only (archived FileBrowser/Copyparty/Samba/Cinema are not monitored).
 CORE_UNITS=(
     "AdGuardHome.service"
-    "filebrowser.service"
-    "copyparty.service"
-    "vickyhome-cinema.service"
-    "smbd.service"
     "tailscaled.service"
     "vickyhome-telegram-bot.service"
     "vickyhome-auth-alert.service"
+    "vickyhome-watchdog.timer"
+    "vickyhome-ai-healer.timer"
 )
 
 for unit in "${CORE_UNITS[@]}"; do

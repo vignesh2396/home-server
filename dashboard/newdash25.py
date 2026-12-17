@@ -122,7 +122,7 @@ DEFAULT_CONFIG = {
     "temperature_unit": "C",
     "theme": "auto",
     "weather_accent": True,
-    "pages_enabled": ["main", "weather", "system", "money", "sky", "flight", "photos"],
+    "pages_enabled": ["main", "weather", "system", "money", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
     "night_mode": {
@@ -732,11 +732,11 @@ def detect_active_celebration(events=None, now=None, override_mode="auto"):
 SECURITY_STATE_FILE = "/var/lib/vickyhome-tgbot/security_state.json"
 CORE_SERVICE_SPECS = [
     ("AGH", "AdGuardHome.service"),
-    ("FB", "filebrowser.service"),
-    ("CP", "copyparty.service"),
-    ("SMB", "smbd.service"),
     ("TS", "tailscaled.service"),
     ("BOT", "vickyhome-telegram-bot.service"),
+    ("AUTH", "vickyhome-auth-alert.service"),
+    ("HEAL", "vickyhome-ai-healer.timer"),
+    ("WDG", "vickyhome-watchdog.timer"),
 ]
 
 # ================= STATE HOLDER =================
@@ -2986,16 +2986,12 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button id="pg3" onclick="setPage(3)">4. Money</button>
         <button id="pg4" onclick="setPage(4)">5. Sky Dome</button>
         <button id="pg5" onclick="setPage(5)">6. Flight Radar</button>
-        <button id="pg6" style="grid-column: span 2;" onclick="setPage(6)">7. Server Photos Gallery</button>
       </div>
       <div class="btn-row" style="margin-top:8px;">
         <button class="btn-muted" onclick="stepPage(-1)">&lt; Prev</button>
         <button id="btnPlay" class="btn-green" onclick="setRotationPaused(false)">&#9654; Play</button>
         <button id="btnPause" class="btn-amber" onclick="setRotationPaused(true)">&#10074;&#10074; Pause</button>
         <button class="btn-muted" onclick="stepPage(1)">Next &gt;</button>
-      </div>
-      <div class="btn-row" style="margin-top:6px;">
-        <button class="btn-amber" onclick="skipPhoto()">Next Photo</button>
       </div>
     </div>
 
@@ -3076,12 +3072,8 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     <div class="card">
       <h2>Server Apps</h2>
       <div class="links-grid">
-        <a class="link-btn" id="lnkCin" style="border-color:#E50914; color:#FCA5A5; background:#230B10;" target="_blank">Projector Cinema (:8096)</a>
-        <a class="link-btn" id="lnkCinRem" style="border-color:#38BDF8; color:#7DD3FC; background:#0C1F38;" target="_blank">Projector Remote (:8096)</a>
-        <a class="link-btn" id="lnkFb" target="_blank">FileBrowser (:8080)</a>
-        <a class="link-btn" id="lnkCp" target="_blank">Copyparty (:3923)</a>
         <a class="link-btn" id="lnkAg" target="_blank">AdGuard Home (:8081)</a>
-        <a class="link-btn" id="lnkCk" target="_blank">Cockpit HUD (:9090)</a>
+        <a class="link-btn" id="lnkTs" target="_blank">Tailscale Admin Console</a>
       </div>
     </div>
   </div>
@@ -3137,12 +3129,8 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
 <script>
   const token = {js_token};
   const host = window.location.hostname || "192.168.1.100";
-  document.getElementById("lnkCin").href = "http://" + host + ":8096/";
-  document.getElementById("lnkCinRem").href = "http://" + host + ":8096/remote";
-  document.getElementById("lnkFb").href = "http://" + host + ":8080/";
-  document.getElementById("lnkCp").href = "http://" + host + ":3923/";
   document.getElementById("lnkAg").href = "http://" + host + ":8081/";
-  document.getElementById("lnkCk").href = "https://" + host + ":9090/";
+  document.getElementById("lnkTs").href = "https://login.tailscale.com/admin/machines";
 
   let toastT = null;
   function esc(s) {{
@@ -5747,7 +5735,7 @@ class DashboardApp:
             c.create_text(mw // 2, 212, text="No photos found in /home/shared/dashboard_photos", fill="#F8FAFC", font=("DejaVu Sans", 12, "bold"))
             c.create_text(
                 mw // 2, 250,
-                text="Upload JPG, JPEG, PNG, WEBP, BMP, or GIF via FileBrowser (:8080), Copyparty (:3923), or Samba",
+                text="Copy JPG, JPEG, PNG, WEBP, BMP, or GIF files into /home/shared/dashboard_photos",
                 fill="#94A3B8", font=("DejaVu Sans", 10)
             )
             c.create_text(mw // 2, 290, text="Newly uploaded photos appear automatically here", fill="#34D399", font=("DejaVu Sans", 10, "bold"))
@@ -5806,7 +5794,7 @@ class DashboardApp:
         cycle_sec = CONFIG.get("page_cycle_seconds", 180)
         disp_sec = CONFIG.get("extra_page_display_seconds", 15)
         page_map = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
-        enabled = [page_map[k] for k in CONFIG.get("pages_enabled", ["main", "weather", "system", "money", "sky", "flight", "photos"]) if page_map.get(k, 0) != 0]
+        enabled = [page_map[k] for k in CONFIG.get("pages_enabled", ["main", "weather", "system", "money", "sky", "flight"]) if page_map.get(k, 0) != 0]
         if not enabled:
             enabled = [1, 2, 3, 4, 5, 6]
 

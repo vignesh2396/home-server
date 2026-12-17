@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hardened, read-only 2-way Telegram monitoring, interactive remote, cinema & celebration bot for vickyhome (v3.0)."""
+"""Hardened, read-only 2-way Telegram monitoring, interactive remote & celebration bot for vickyhome (v3.0)."""
 
 BOT_VERSION = "3.0"
 
@@ -91,26 +91,23 @@ WMO_CODES = {
     99: "Severe thunderstorm",
 }
 
+# Lean profile service set (archived features such as Cinema/FileBrowser/Copyparty/Samba are not monitored).
 MONITORED_SERVICES = [
     ("AdGuardHome", "AdGuardHome.service"),
     ("Tailscale", "tailscaled.service"),
-    ("Copyparty", "copyparty.service"),
-    ("FileBrowser", "filebrowser.service"),
-    ("Projector Cinema", "vickyhome-cinema.service"),
-    ("Samba SMB", "smbd.service"),
-    ("Samba NMB", "nmbd.service"),
     ("SSH Server", "ssh.service"),
     ("Auth Alerts", "vickyhome-auth-alert.service"),
     ("Telegram Bot", "vickyhome-telegram-bot.service"),
+    ("AI Healer", "vickyhome-ai-healer.timer"),
+    ("Watchdog", "vickyhome-watchdog.timer"),
 ]
 
 BOT_COMMANDS = [
-    {"command": "menu", "description": "Interactive tap-button remote for Dashboard & Cinema"},
+    {"command": "menu", "description": "Interactive tap-button remote for Dashboard & Security"},
     {"command": "dash", "description": "Wall dashboard status + Play/Pause remote buttons"},
     {"command": "play", "description": "Play/Resume wall dashboard slide rotation"},
     {"command": "pause", "description": "Pause wall dashboard slide rotation"},
-    {"command": "cinema", "description": "Projector Cinema (:8096) remote buttons & Cinema Mode"},
-    {"command": "slide", "description": "Switch wall slide (1-7, name, next, play, pause)"},
+    {"command": "slide", "description": "Switch wall slide (1-6, name, next, play, pause)"},
     {"command": "theme", "description": "Set wall theme (auto/day/evening/night/oled)"},
     {"command": "celebrate", "description": "Event theme & fireworks (auto/newyear/christmas/diwali/off)"},
     {"command": "banner", "description": "Show banner on wall display (/banner clear)"},
@@ -1354,25 +1351,24 @@ SECURITY_MONITOR = SecurityMonitor()
 
 def cmd_help(_cfg):
     return (
-        f"vickyhome Telegram Bot v{BOT_VERSION} (Interactive Remote + Cinema + Security)\n\n"
+        f"vickyhome Telegram Bot v{BOT_VERSION} (Interactive Remote + Security)\n\n"
         "Interactive Remote & Wall Dashboard:\n"
-        "/menu (or /dash) - Open tap-button Remote Panel (Play, Pause, Slides, Cinema)\n"
+        "/menu (or /dash) - Open tap-button Remote Panel (Play, Pause, Slides, Security)\n"
         "/play / /pause - Explicitly Play or Pause wall slide rotation\n"
-        "/slide <1-7|name|next|prev|play|pause> - Switch or control slides\n"
+        "/slide <1-6|name|next|prev|play|pause> - Switch or control slides\n"
         "/theme <auto|day|evening|night|oled> - Change display theme\n"
-        "/celebrate <auto|newyear|christmas|diwali|pongal|tricolor|birthday|off> - Festival theme & fireworks\n"
+        "/celebrate <auto|newyear|christmas|diwali|pongal|tricolor|eid|birthday|off> - Festival theme & fireworks\n"
         "/heal [report|ai] - AI Auto-Healer status, history & live health audit\n"
         "/banner <text|clear> - Show banner (!prefix = urgent red)\n"
         "/brightness <20-100> - Adjust wall screen brightness\n"
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
-        "/night <on|off|toggle> - Minimal Night Clock screen\n"
-        "/cinema [play|pause|stop|back|fwd|boost|sleep 30|surprise|on|off] - Projector Cinema (:8096) remote\n\n"
+        "/night <on|off|toggle> - Minimal Night Clock screen\n\n"
         "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
         "/security_status - Check armed status, cameras & event log\n"
         "/snapshot - Capture instant security photo from auto-detected webcam\n\n"
-        "System, Sky & Photos:\n"
+        "System, AI & Sky:\n"
         "/health - Unified 0-100 server health score & active warnings\n"
         "/snap - Capture live photo from auto-detected webcam\n"
         "/ai <question> - Ask Gemini AI (or send plain text)\n"
@@ -1399,7 +1395,6 @@ SLIDE_ALIASES = {
     "4": 3, "money": 3, "quotes": 3, "fx": 3,
     "5": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
     "6": 5, "flight": 5, "flights": 5, "radar": 5,
-    "7": 6, "photos": 6, "photo": 6, "gallery": 6,
 }
 
 
@@ -1524,7 +1519,7 @@ def cmd_pause(cfg):
 def cmd_slide(cfg, arg):
     tok = (arg or "").strip().lower()
     if not tok:
-        return "Usage: /slide <1-7 | main | weather | system | money | sky | flight | photos | next | prev | play | pause>"
+        return "Usage: /slide <1-6 | main | weather | system | money | sky | flight | next | prev | play | pause>"
     if tok in ("next", "prev", "previous"):
         delta = 1 if tok == "next" else -1
         res, err = dash_api(cfg, "/api/page/step", method="POST", payload={"delta": delta})
@@ -1539,7 +1534,7 @@ def cmd_slide(cfg, arg):
     if tok in SLIDE_ALIASES:
         res, err = dash_api(cfg, "/api/page", method="POST", payload={"page": SLIDE_ALIASES[tok]})
         return f"Dashboard error: {err}" if err else res.get("status", "Switched slide")
-    return "Unknown slide. Use 1-7, main, weather, system, money, sky, flight, photos, next, prev, play, or pause."
+    return "Unknown slide. Use 1-6, main, weather, system, money, sky, flight, next, prev, play, or pause."
 
 
 def cmd_theme(cfg, arg):
@@ -1551,7 +1546,11 @@ def cmd_theme(cfg, arg):
 
 
 def cmd_celebrate(cfg, arg):
-    mode = (arg or "").strip().lower()
+    # Normalize: drop invisible Unicode chars (zero-width spaces from mobile keyboards/
+    # autocorrect) so "/celebrate newyear" never looks invalid on the first try.
+    raw = (arg or "").strip().lower()
+    mode = "".join(ch for ch in raw if ch.isprintable()).strip()
+    mode = {"new year": "newyear", "new_year": "newyear", "new-year": "newyear", "xmas": "christmas"}.get(mode, mode)
     valid = ("auto", "newyear", "christmas", "diwali", "pongal", "tricolor", "eid", "birthday", "festival", "off")
     if mode not in valid:
         return "Usage: /celebrate <auto | newyear | christmas | diwali | pongal | tricolor | eid | birthday | off>"
@@ -1671,21 +1670,6 @@ def cmd_night(cfg, arg):
     return f"Dashboard error: {err}" if err else res.get("status", "Night clock updated")
 
 
-def cinema_post(cfg, path, payload=None, timeout=4):
-    cin_url = cfg.get("CINEMA_URL", "http://127.0.0.1:8096").rstrip("/")
-    req = urllib.request.Request(
-        f"{cin_url}{path}",
-        data=json.dumps(payload or {}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Connection": "close"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8")), None
-    except Exception as e:
-        return None, str(e)
-
-
 def build_dash_keyboard():
     return {
         "inline_keyboard": [
@@ -1699,18 +1683,13 @@ def build_dash_keyboard():
                 {"text": "Main", "callback_data": "dash:p0"},
                 {"text": "Weather", "callback_data": "dash:p1"},
                 {"text": "System", "callback_data": "dash:p2"},
-                {"text": "Photos", "callback_data": "dash:p6"},
+                {"text": "Money", "callback_data": "dash:p3"},
             ],
             [
                 {"text": "Sky", "callback_data": "dash:p4"},
                 {"text": "Radar", "callback_data": "dash:p5"},
-                {"text": "Next Photo", "callback_data": "dash:photo"},
                 {"text": "Night Clock", "callback_data": "dash:night"},
-            ],
-            [
-                {"text": "🎬 Cinema ▶", "callback_data": "cin:play"},
-                {"text": "🎬 Cinema ⏸", "callback_data": "cin:pause"},
-                {"text": "🎬 Cinema Panel", "callback_data": "cin:panel"},
+                {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
             ],
             [
                 {"text": "🎆 2027 Fireworks", "callback_data": "cel:newyear"},
@@ -1721,103 +1700,9 @@ def build_dash_keyboard():
                 {"text": "Sec ON", "callback_data": "sec:on"},
                 {"text": "Sec OFF", "callback_data": "sec:off"},
                 {"text": "🩺 AI Health", "callback_data": "heal:check"},
-                {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
             ],
         ]
     }
-
-
-def build_cinema_keyboard():
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "▶ Play", "callback_data": "cin:play"},
-                {"text": "⏸ Pause", "callback_data": "cin:pause"},
-                {"text": "⏹ Stop", "callback_data": "cin:stop"},
-            ],
-            [
-                {"text": "⏪ -15s", "callback_data": "cin:back"},
-                {"text": "⏩ +15s", "callback_data": "cin:fwd"},
-                {"text": "🔊 Boost", "callback_data": "cin:boost"},
-                {"text": "🎲 Surprise", "callback_data": "cin:surprise"},
-            ],
-            [
-                {"text": "😴 Sleep 30m", "callback_data": "cin:sleep30"},
-                {"text": "😴 Sleep 60m", "callback_data": "cin:sleep60"},
-                {"text": "🔇 Mute", "callback_data": "cin:mute"},
-            ],
-            [
-                {"text": "🌙 Cinema Mode ON", "callback_data": "cin:on"},
-                {"text": "☀ Cinema Mode OFF", "callback_data": "cin:off"},
-            ],
-            [
-                {"text": "🖥 Dashboard Panel", "callback_data": "dash:refresh"},
-                {"text": "🔄 Refresh", "callback_data": "cin:panel"},
-            ],
-        ]
-    }
-
-
-def cmd_cinema(cfg, arg):
-    cin_url = cfg.get("CINEMA_URL", "http://127.0.0.1:8096").rstrip("/")
-    raw = (arg or "").strip().lower()
-    if raw in ("on", "off", "toggle"):
-        payload = {} if raw == "toggle" else {"enabled": (raw == "on")}
-        res, err = cinema_post(cfg, "/api/cinema_mode", payload)
-        return f"Projector Cinema unreachable ({err})" if err else res.get("status", "Cinema Mode updated")
-    if raw in ("play", "resume"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "play"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Play sent")
-    if raw == "pause":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "pause"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Pause sent")
-    if raw == "stop":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "stop"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Stopped")
-    if raw in ("back", "rew", "-15"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "seek", "payload": {"delta": -15}})
-        return f"Cinema error ({err})" if err else res.get("status", "Seek -15s")
-    if raw in ("fwd", "ff", "+15"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "seek", "payload": {"delta": 15}})
-        return f"Cinema error ({err})" if err else res.get("status", "Seek +15s")
-    if raw == "mute":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "mute"})
-        return f"Cinema error ({err})" if err else res.get("status", "Mute toggled")
-    if raw == "boost":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "audio_boost"})
-        return f"Cinema error ({err})" if err else res.get("status", "Audio boost cycled")
-    if raw == "surprise":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "surprise"})
-        return f"Cinema error ({err})" if err else res.get("status", "Picking surprise movie")
-    if raw.startswith("sleep"):
-        parts = raw.split()
-        mins = 30
-        if len(parts) > 1 and parts[1].isdigit():
-            mins = int(parts[1])
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "sleep", "payload": {"minutes": mins}})
-        return f"Cinema error ({err})" if err else res.get("status", f"Sleep timer {mins}m")
-
-    try:
-        with urllib.request.urlopen(f"{cin_url}/api/library", timeout=4) as r:
-            lib = json.loads(r.read().decode("utf-8"))
-        movies_cnt = lib.get("movies_count", lib.get("total", 0))
-        cont = len(lib.get("continue_watching") or [])
-        favs = lib.get("favorites_count", 0)
-        usb = len(lib.get("usb_movies") or [])
-        cm = "ON" if lib.get("cinema_mode") else "OFF"
-        pl = lib.get("player") or {}
-        now_line = ""
-        if pl.get("title"):
-            st_lbl = "PAUSED" if pl.get("paused") else "PLAYING"
-            now_line = f"\nNow Playing: {pl.get('title')} [{st_lbl}]"
-        return (
-            f"VickyHome Projector Cinema v{lib.get('version', '?')}\n"
-            f"Movies: {movies_cnt} | Continue: {cont} | Favorites: {favs} | USB: {usb}\n"
-            f"Cinema Mode: {cm}{now_line}\n"
-            f"Phone Remote: http://192.168.1.47:8096/remote"
-        )
-    except Exception as e:
-        return f"Projector Cinema (:8096) offline ({e})"
 
 
 def parse_security_schedule(spec):
@@ -2011,11 +1896,11 @@ def cmd_status(_cfg):
     core_units = [
         ("AdGuardHome", "AdGuardHome.service"),
         ("Tailscale", "tailscaled.service"),
-        ("Copyparty", "copyparty.service"),
-        ("FileBrowser", "filebrowser.service"),
-        ("Samba", "smbd.service"),
         ("SSH", "ssh.service"),
         ("AuthAlert", "vickyhome-auth-alert.service"),
+        ("Bot", "vickyhome-telegram-bot.service"),
+        ("Watchdog", "vickyhome-watchdog.timer"),
+        ("Healer", "vickyhome-ai-healer.timer"),
     ]
     svc_parts = [f"{name}:{'OK' if service_state(u) == 'active' else 'DOWN'}" for name, u in core_units]
     temp_summary = ", ".join(f"{n}:{t:.1f}C" for n, t in temps) if temps else "n/a"
@@ -2131,12 +2016,11 @@ def cmd_briefing(cfg):
     core_units = [
         ("AdGuardHome", "AdGuardHome.service"),
         ("Tailscale", "tailscaled.service"),
-        ("Copyparty", "copyparty.service"),
-        ("FileBrowser", "filebrowser.service"),
-        ("Samba", "smbd.service"),
         ("SSH", "ssh.service"),
         ("AuthAlert", "vickyhome-auth-alert.service"),
         ("TelegramBot", "vickyhome-telegram-bot.service"),
+        ("Watchdog", "vickyhome-watchdog.timer"),
+        ("AIHealer", "vickyhome-ai-healer.timer"),
     ]
     down = [name for name, unit in core_units if service_state(unit) != "active"]
     svc_summary = (
@@ -3178,9 +3062,9 @@ def ask_gemini(cfg, prompt):
     if not api_key:
         return "GEMINI_API_KEY is not configured."
 
-    primary = cfg.get("GEMINI_MODEL", "gemini-2.5-flash")
+    primary = cfg.get("GEMINI_MODEL", "gemini-flash-latest")
     models = []
-    for m in (primary, "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-flash-latest"):
+    for m in (primary, "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-2.5-flash"):
         if m and m not in models:
             models.append(m)
 
@@ -3334,9 +3218,7 @@ def handle_message(cfg, token, owner_chat_id, msg):
     elif head == "/night":
         reply = cmd_night(cfg, rest)
     elif head == "/cinema":
-        reply = cmd_cinema(cfg, rest)
-        if not rest:
-            reply_markup = build_cinema_keyboard()
+        reply = "Projector Cinema is not part of this lean profile (archived, not installed)."
     elif head == "/ai":
         if not rest:
             reply = "Usage: /ai <your question>\nTip: you can also send normal text without / to ask AI!"
@@ -3392,9 +3274,6 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
         idx = int(data[6:])
         res, err = dash_api(cfg, "/api/page", method="POST", payload={"page": idx})
         toast = f"Error: {err}" if err else res.get("status", f"Slide {idx + 1}")
-    elif data == "dash:photo":
-        res, err = dash_api(cfg, "/api/photo/skip", method="POST", payload={})
-        toast = f"Error: {err}" if err else res.get("status", "Next photo")
     elif data == "dash:night":
         toast = cmd_night(cfg, "toggle")
     elif data == "dash:refresh":
@@ -3408,23 +3287,10 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
     elif data == "heal:check":
         panel = "heal"
         toast = "AI Health checked"
-    elif data.startswith("cin:"):
-        panel = "cin"
-        act = data[4:]
-        if act == "panel":
-            toast = "Cinema status refreshed"
-        elif act == "sleep30":
-            toast = cmd_cinema(cfg, "sleep 30")
-        elif act == "sleep60":
-            toast = cmd_cinema(cfg, "sleep 60")
-        else:
-            toast = cmd_cinema(cfg, act)
 
     answer_callback(token, cb_id, toast)
     if msg_id is not None:
-        if panel == "cin":
-            edit_message(token, owner_chat_id, msg_id, cmd_cinema(cfg, ""), reply_markup=build_cinema_keyboard())
-        elif panel == "heal":
+        if panel == "heal":
             edit_message(token, owner_chat_id, msg_id, cmd_heal(cfg, ""), reply_markup=build_dash_keyboard())
         else:
             edit_message(token, owner_chat_id, msg_id, cmd_dash(cfg), reply_markup=build_dash_keyboard())

@@ -1,17 +1,52 @@
 #!/bin/bash
 # ==============================================================================
-#  homeserver_2026 - Complete Low-RAM Linux Home Server Installer
-#  Installs: Wall Dashboard, FileBrowser, Copyparty, Samba, AdGuard Home,
-#            Tailscale VPN, Cockpit HUD, Safe USB Auto-Mount, UFW Firewall,
-#            Hardened Telegram Bot, OpenCV USB Security Cam & SSH/sudo Alerts.
+#  homeserver_2026 - Lean Profile Low-RAM Linux Home Server Installer
+#  Installs: AdGuard Home (DNS ad-blocker), Tailscale VPN, UFW firewall,
+#            6-slide Wall Dashboard + Phone Remote PWA + X11 autostart,
+#            Hardened Telegram Bot + OpenCV USB Security Cam + AI Assistant,
+#            SSH/sudo Auth Alerts, AI Auto-Healer, Health Watchdog,
+#            Config Backup, Safe Updater, Disk & Server Optimizers,
+#            Webcam USB power udev fix.
+#  Archived features (files stay in repo, NOT installed): FileBrowser,
+#            Copyparty, Samba, Cockpit, USB auto-mount, Projector Cinema,
+#            Server Photos slide, Night Clock slide.
 #  Tested on Debian / Ubuntu / Raspberry Pi OS (i386, amd64, armhf, arm64).
 # ==============================================================================
 
 set -euo pipefail
 
+AUTO_ALL=0
+ALLOW_WSL=0
+for arg in "$@"; do
+    case "$arg" in
+        --all|-y) AUTO_ALL=1 ;;
+        --allow-wsl) ALLOW_WSL=1 ;;
+        -h|--help)
+            echo "Usage: sudo bash install.sh [--all] [--allow-wsl]"
+            echo "  --all        Answer yes to all optional components (unattended)"
+            echo "  --allow-wsl  Continue inside WSL (testing only; host features are limited)"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: ${arg} (use --help)"
+            exit 2
+            ;;
+    esac
+done
+
 if [ "${EUID}" -ne 0 ]; then
     echo "Please run as root: sudo bash install.sh"
     exit 1
+fi
+
+if [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/version 2>/dev/null; then
+    if [ "$ALLOW_WSL" -eq 0 ]; then
+        echo "ERROR: This looks like WSL, but install.sh targets a real Debian/Ubuntu laptop/server."
+        echo "       AdGuard DNS :53, UFW, Tailscale, X11 autostart and webcam udev rules need a real host."
+        echo "       For a disposable WSL test run: sudo bash install.sh --allow-wsl"
+        exit 1
+    fi
+    echo "WARNING: Continuing inside WSL (--allow-wsl). Host networking/udev features are limited."
 fi
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,11 +55,6 @@ if [ "$TARGET_USER" = "root" ]; then
     TARGET_HOME="/root"
 else
     TARGET_HOME="$(eval echo "~${TARGET_USER}")"
-fi
-
-AUTO_ALL=0
-if [ "${1:-}" = "--all" ] || [ "${1:-}" = "-y" ]; then
-    AUTO_ALL=1
 fi
 
 ask_yes() {
@@ -41,12 +71,12 @@ ask_yes() {
 }
 
 echo "============================================================"
-echo "  homeserver_2026 v1.9 Full-Stack Home Server Installer"
+echo "  homeserver_2026 Lean Profile Installer"
 echo "  Target Desktop User: ${TARGET_USER} (${TARGET_HOME})"
 echo "============================================================"
 echo ""
 
-echo "[1/13] Installing base system & Python packages..."
+echo "[1/8] Installing base system & Python packages..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends \
@@ -55,96 +85,25 @@ apt-get install -y --no-install-recommends \
     python3-requests python3-feedparser python3-psutil \
     python3-opencv python3-numpy \
     ffmpeg fswebcam v4l-utils x11-xserver-utils \
-    ufw samba || true
+    ufw
 
-echo "[2/13] Creating shared storage & dashboard photo directories..."
-mkdir -p /home/shared/dashboard_photos /var/lib/copyparty
-chmod 0775 /home/shared /home/shared/dashboard_photos
-if [ "$TARGET_USER" != "root" ]; then
-    chown "${TARGET_USER}:${TARGET_USER}" /home/shared/dashboard_photos || true
-fi
-ln -sfn /home/shared/dashboard_photos "${TARGET_HOME}/slides_local"
-if [ "$TARGET_USER" != "root" ]; then
-    chown -h "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/slides_local" || true
-fi
-
-if ask_yes "[3/13] Install FileBrowser web file manager (port 8080)?"; then
-    if ! command -v filebrowser >/dev/null 2>&1; then
-        curl -fsSL https://raw.githubusercontent.com/filebrowser/get/master/get.sh | bash
-    fi
-    install -m 0644 "${REPO_DIR}/systemd/filebrowser.service" /etc/systemd/system/filebrowser.service
-    systemctl daemon-reload
-    systemctl enable --now filebrowser.service
-    echo "  -> FileBrowser enabled on port 8080 (root: /home/shared)."
-fi
-
-if ask_yes "[4/13] Install Copyparty drag-and-drop file server (port 3923)?"; then
-    curl -fsSL https://github.com/9001/copyparty/releases/latest/download/copyparty-sfx.py \
-        -o /usr/local/bin/copyparty-sfx.py
-    chmod 0755 /usr/local/bin/copyparty-sfx.py
-    if [ ! -f /etc/default/copyparty ]; then
-        RAND_PASS="$(python3 -c 'import secrets, string; print("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(14)))')"
-        printf 'CP_ACCT=admin:%s\n' "$RAND_PASS" > /etc/default/copyparty
-        chmod 0600 /etc/default/copyparty
-        echo "  -> Generated starter Copyparty login in /etc/default/copyparty (user: admin)."
-    fi
-    install -m 0644 "${REPO_DIR}/systemd/copyparty.service" /etc/systemd/system/copyparty.service
-    systemctl daemon-reload
-    systemctl enable --now copyparty.service
-    echo "  -> Copyparty enabled on port 3923."
-fi
-
-if ask_yes "[5/13] Configure Samba SMB LAN file share (/home/shared + Recycle Bin)?"; then
-    if [ -f /etc/samba/smb.conf ] && ! grep -q '^\[shared\]' /etc/samba/smb.conf; then
-        cp -p /etc/samba/smb.conf "/etc/samba/smb.conf.bak.$(date +%Y%m%d%H%M%S)"
-        cat <<'EOF' >> /etc/samba/smb.conf
-
-[shared]
-   comment = Home Server Shared Storage
-   path = /home/shared
-   browseable = yes
-   writable = yes
-   guest ok = yes
-   read only = no
-   create mask = 0775
-   directory mask = 0775
-   vfs objects = recycle
-   recycle:repository = .recycle
-   recycle:keeptree = yes
-   recycle:versions = yes
-   recycle:touch = yes
-   recycle:exclude = *.tmp, *.temp, ~$*
-EOF
-    fi
-    systemctl enable --now smbd nmbd || systemctl restart smbd || true
-    echo "  -> Samba share [shared] ready (\\\\<server-ip>\\shared)."
-fi
-
-if ask_yes "[6/13] Install AdGuard Home network-wide DNS ad-blocker (DNS :53, Web UI :8081)?"; then
+if ask_yes "[2/8] Install AdGuard Home network-wide DNS ad-blocker (DNS :53, Web UI :8081)?"; then
     if [ ! -x /opt/AdGuardHome/AdGuardHome ]; then
-        curl -s -S -L https://raw.githubusercontent.com/AdGuardTeam/AdGuardHome/master/scripts/install.sh | sh -s -- -v || true
+        curl -s -S -L https://raw.githubusercontent.com/AdGuardTeam/AdGuardHome/master/scripts/install.sh | sh -s -- -v
     fi
     echo "  -> AdGuard Home installed! Complete initial wizard at http://<server-ip>:3000"
-    echo "     TIP: Set Admin Web Interface port to 8081 (so FileBrowser keeps 8080) and DNS to 53."
+    echo "     TIP: Set Admin Web Interface port to 8081 and DNS to 53."
 fi
 
-if ask_yes "[7/13] Install Tailscale VPN (secure remote access from anywhere)?"; then
+if ask_yes "[3/8] Install Tailscale VPN (secure remote access from anywhere)?"; then
     if ! command -v tailscale >/dev/null 2>&1; then
-        curl -fsSL https://tailscale.com/install.sh | sh || true
+        curl -fsSL https://tailscale.com/install.sh | sh
     fi
-    systemctl enable --now tailscaled || true
+    systemctl enable --now tailscaled
     echo "  -> Tailscale installed! Run 'sudo tailscale up' to link your device."
 fi
 
-if ask_yes "[8/13] Install Cockpit web server HUD (port 9090) & Safe USB Auto-Mount?"; then
-    apt-get install -y --no-install-recommends cockpit || true
-    systemctl enable --now cockpit.socket || true
-    install -m 0755 "${REPO_DIR}/scripts/auto_usb_mount.sh" /usr/local/bin/auto_usb_mount.sh
-    install -m 0644 "${REPO_DIR}/udev/99-auto-usb-mount.rules" /etc/udev/rules.d/99-auto-usb-mount.rules
-    echo "  -> Cockpit enabled on https://<server-ip>:9090 and safe USB auto-mount installed."
-fi
-
-if ask_yes "[9/13] Install 7-Slide Fullscreen Wall Dashboard & X11 Autostart?"; then
+if ask_yes "[4/8] Install 6-Slide Fullscreen Wall Dashboard, Phone Remote & X11 Autostart?"; then
     install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
     install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
     if [ ! -f "${TARGET_HOME}/dashboard_config.json" ]; then
@@ -162,7 +121,7 @@ if ask_yes "[9/13] Install 7-Slide Fullscreen Wall Dashboard & X11 Autostart?"; 
     echo "  -> Dashboard installed at ${TARGET_HOME}/newdash25.py (edit ${TARGET_HOME}/dashboard_config.json)."
 fi
 
-if ask_yes "[10/13] Install Hardened Telegram Bot, OpenCV USB Security Cam & SSH/sudo Auth Alerts?"; then
+if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo Alerts & Webcam udev Fix?"; then
     if ! id -u vickybot >/dev/null 2>&1; then
         useradd -r -s /usr/sbin/nologin -G video vickybot
     else
@@ -204,26 +163,16 @@ if ask_yes "[10/13] Install Hardened Telegram Bot, OpenCV USB Security Cam & SSH
         vickyhome-auth-alert.service \
         vickyhome-briefing.timer \
         vickyhome-flight-recap.timer
-    echo "  -> Telegram bot & auth alert services enabled."
-    echo "     Add your bot token/chat ID to /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf, then run:"
-    echo "     sudo systemctl start vickyhome-telegram-bot vickyhome-auth-alert vickyhome-briefing.timer vickyhome-flight-recap.timer"
+    echo "  -> Telegram bot, auth alert & daily briefing/recap timers enabled."
+    echo "     Add your bot token/chat ID/Gemini key to /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf."
 fi
 
-if ask_yes "[11/13] Install Projector Cinema Web Theater (port 8096 — Netflix-style UI, Resume & .srt Subtitles)?"; then
-    mkdir -p /home/shared/Movies /var/lib/vickyhome-cinema /var/cache/vickyhome-cinema
-    chmod 0775 /home/shared/Movies
-    install -m 0755 "${REPO_DIR}/cinema/vickyhome-cinema.py" /usr/local/bin/vickyhome-cinema.py
-    if [ ! -f /etc/vickyhome-cinema.conf ]; then
-        cp "${REPO_DIR}/config/vickyhome-cinema.conf.example" /etc/vickyhome-cinema.conf
-        chmod 0640 /etc/vickyhome-cinema.conf
-    fi
-    install -m 0644 "${REPO_DIR}/systemd/vickyhome-cinema.service" /etc/systemd/system/vickyhome-cinema.service
-    systemctl daemon-reload
-    systemctl enable --now vickyhome-cinema.service
-    echo "  -> Projector Cinema enabled on http://<server-ip>:8096 (serving /home/shared & USB-Drive)."
+if ask_yes "[6/8] Install AI Auto-Healer (allowlisted self-healing, 5-min timer)?"; then
+    bash "${REPO_DIR}/scripts/install_ai_healer.sh"
+    echo "  -> AI Auto-Healer installed (edit /etc/vickyhome-ai-healer.conf for free AI keys)."
 fi
 
-if ask_yes "[12/13] Install Health Watchdog timer, Config Backup & Safe Updater?"; then
+if ask_yes "[7/8] Install Health Watchdog timer & Config Backup?"; then
     install -m 0755 "${REPO_DIR}/scripts/health_watchdog.sh" /usr/local/bin/health_watchdog.sh
     install -m 0755 "${REPO_DIR}/scripts/backup_configs.sh" /usr/local/bin/backup_configs.sh
     install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.service" /etc/systemd/system/vickyhome-watchdog.service
@@ -231,41 +180,39 @@ if ask_yes "[12/13] Install Health Watchdog timer, Config Backup & Safe Updater?
     systemctl daemon-reload
     systemctl enable --now vickyhome-watchdog.timer
     echo "  -> Health Watchdog enabled (runs every 5 mins) & backup_configs.sh installed."
+    echo "     Safe updater & optimizers stay in the repo: scripts/update.sh, disk_optimize.sh, optimize_server.sh."
 fi
 
-if ask_yes "[13/13] Configure UFW Firewall rules (keeps SSH 22 open)?"; then
+if ask_yes "[8/8] Configure UFW Firewall rules (keeps SSH 22 open)?"; then
     ufw allow 22/tcp comment 'SSH'
     ufw allow 53/tcp comment 'AdGuard DNS TCP'
     ufw allow 53/udp comment 'AdGuard DNS UDP'
     ufw allow 3000/tcp comment 'AdGuard Initial Setup'
     ufw allow 8081/tcp comment 'AdGuard Home Admin UI'
-    ufw allow 8080/tcp comment 'FileBrowser Web UI'
-    ufw allow 8096/tcp comment 'VickyHome Projector Cinema'
-    ufw allow 3923/tcp comment 'Copyparty File Server'
     ufw allow 8765/tcp comment 'Wall Dashboard Phone Remote'
-    ufw allow 9090/tcp comment 'Cockpit Server HUD'
-    ufw allow samba comment 'Samba LAN File Share' || true
     ufw allow in on tailscale0 comment 'Tailscale Private VPN' || true
     ufw --force enable
-    echo "  -> UFW firewall active."
+    echo "  -> UFW firewall active (lean ports only)."
 fi
 
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "============================================================"
-echo "  Installation Complete!"
+echo "  Installation Complete! (Lean Profile)"
 echo "============================================================"
-echo "  Cinema (Proj) : http://${SERVER_IP:-<server-ip>}:8096"
-echo "  FileBrowser   : http://${SERVER_IP:-<server-ip>}:8080"
-echo "  Copyparty     : http://${SERVER_IP:-<server-ip>}:3923  (creds: /etc/default/copyparty)"
 echo "  AdGuard Setup : http://${SERVER_IP:-<server-ip>}:3000  (set Admin UI to :8081)"
+echo "  AdGuard UI    : http://${SERVER_IP:-<server-ip>}:8081"
 echo "  Dashboard UI  : http://${SERVER_IP:-<server-ip>}:8765/?token=CHANGE_ME_TOKEN"
-echo "  Cockpit HUD   : https://${SERVER_IP:-<server-ip>}:9090"
-echo "  Samba Share   : \\\\${SERVER_IP:-<server-ip>}\\shared"
 echo ""
 echo "  Next Steps:"
-echo "   1. Edit ${TARGET_HOME}/dashboard_config.json (set city, lat/lon, phone token, AdGuard pass)"
-echo "   2. Edit /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf (Telegram bot token + chat ID)"
-echo "   3. Run 'sudo tailscale up' for remote access from your phone anywhere"
-echo "   4. Start Telegram services & reboot or run '${TARGET_HOME}/start_dashboard.sh &'"
+echo "   1. Finish the AdGuard Home wizard and configure DNS on your router."
+echo "   2. Edit ${TARGET_HOME}/dashboard_config.json (city, lat/lon, phone token, AdGuard pass)."
+echo "   3. Edit /etc/vickyhome-tgbot.conf (Telegram token/chat ID/Gemini key) and /etc/vickyhome-alerts.conf."
+echo "   4. Start Telegram services: sudo systemctl start vickyhome-telegram-bot vickyhome-auth-alert"
+echo "   5. Optional AI: edit /etc/vickyhome-ai-healer.conf (GEMINI_MODEL=gemini-flash-latest)."
+echo "   6. Run 'sudo tailscale up' for remote access from your phone anywhere."
+echo "   7. Reboot or run '${TARGET_HOME}/start_dashboard.sh &' (autostarts fullscreen on X11 login)."
+echo ""
+echo "  Archived features (FileBrowser, Copyparty, Samba, Cockpit, USB auto-mount,"
+echo "  Projector Cinema, Server Photos) stay in the repo but were intentionally NOT installed."
 echo "============================================================"
