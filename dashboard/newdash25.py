@@ -203,6 +203,13 @@ DEFAULT_CONFIG = {
 CONFIG_LOCK = threading.Lock()
 EVENTS_LOCK = threading.Lock()
 VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos")
+LEAN_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight")
+
+
+def enabled_slide_count():
+    """Number of navigable slides: 6 in the lean profile, 7 only if archived photos is enabled."""
+    enabled = CONFIG.get("pages_enabled", list(LEAN_PAGE_KEYS))
+    return 7 if "photos" in enabled else 6
 
 
 def deep_merge_config(defaults, overrides):
@@ -3446,13 +3453,17 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 STATE.user_message_priority = "info"
                 resp = {"status": "Banner cleared"}
             elif endpoint == "page":
-                p = max(0, min(6, int(data.get("page", 0))))
+                p = max(0, min(enabled_slide_count() - 1, int(data.get("page", 0))))
                 STATE.page_switch_req = p
+                # Reflect the new slide immediately in /api/status so the Telegram
+                # inline panel updates on the first tap (Tk applies visuals on next tick).
+                STATE.active_page = p
                 resp = {"status": f"Switched to slide {p + 1}"}
             elif endpoint == "page/step":
                 delta = int(data.get("delta", 1))
-                p = (STATE.active_page + delta) % 7
+                p = (STATE.active_page + delta) % enabled_slide_count()
                 STATE.page_switch_req = p
+                STATE.active_page = p
                 resp = {"status": f"Switched to slide {p + 1}"}
             elif endpoint == "theme":
                 th = str(data.get("theme", "auto")).lower()
@@ -3470,12 +3481,10 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 else:
                     resp = {"error": "Invalid celebration mode"}
             elif endpoint == "night_sleep":
-                if "enabled" in data:
-                    STATE.night_sleep_toggle_req = bool(data["enabled"])
-                    resp = {"status": "Night Clock ON" if data["enabled"] else "Night Clock OFF"}
-                else:
-                    STATE.night_sleep_toggle_req = "toggle"
-                    resp = {"status": "Toggled Night Clock"}
+                want_sleep = bool(data["enabled"]) if "enabled" in data else (not bool(STATE.night_sleep_active))
+                STATE.night_sleep_toggle_req = want_sleep
+                STATE.night_sleep_active = want_sleep
+                resp = {"status": "Night Clock ON" if want_sleep else "Night Clock OFF"}
             elif endpoint == "time_format":
                 STATE.time_fmt_toggle_req = True
                 resp = {"status": "Toggled 12h/24h format"}
@@ -5880,7 +5889,7 @@ class DashboardApp:
 
     def change_page(self, direction):
         with STATE.lock:
-            p = (STATE.active_page + direction) % 7
+            p = (STATE.active_page + direction) % enabled_slide_count()
         self.last_page_change = time.time()
         self._flight_auto_active = False
         if p == 5:
@@ -5907,6 +5916,8 @@ class DashboardApp:
         self.last_page_change = time.time()
         self._flight_auto_active = False
         target = num_1_to_7 - 1
+        if target >= enabled_slide_count():
+            return
         if target == 5:
             self.flight_map_dismissed_hexes.clear()
         self.set_page(target)

@@ -4,6 +4,7 @@
 import ast
 import datetime
 import importlib.util
+import io
 import json
 import os
 import py_compile
@@ -371,6 +372,85 @@ class TestFullStackV19(unittest.TestCase):
         logs = json.loads(logs_raw.decode("utf-8"))
         self.assertTrue(any("MOTION TEST" in a["message"] for a in logs["alerts"]))
 
+    def test_slide_api_updates_status_immediately_for_bot_panel(self):
+        # Lean profile: switching slides reflects immediately in /api/status (no async lag)
+        _, _, res = self._req("/api/page", method="POST", body={"page": 2})
+        self.assertIn("Switched to slide 3", json.loads(res.decode("utf-8"))["status"])
+        _, _, st_b = self._req("/api/status")
+        st = json.loads(st_b.decode("utf-8"))
+        self.assertEqual((st["active_page"], st["active_page_name"]), (2, "System"))
+
+        # Next from the last lean slide wraps to Main, never to archived Server Photos
+        self._req("/api/page", method="POST", body={"page": 5})
+        _, _, step_b = self._req("/api/page/step", method="POST", body={"delta": 1})
+        self.assertIn("Switched to slide 1", json.loads(step_b.decode("utf-8"))["status"])
+        _, _, st_b = self._req("/api/status")
+        st = json.loads(st_b.decode("utf-8"))
+        self.assertEqual((st["active_page"], st["active_page_name"]), (0, "Main"))
+
+        # Out-of-range archived photo slide clamps to the 6th lean slide
+        _, _, clamp_b = self._req("/api/page", method="POST", body={"page": 6})
+        self.assertIn("Switched to slide 6", json.loads(clamp_b.decode("utf-8"))["status"])
+        self._req("/api/page", method="POST", body={"page": 0})
+
+        # Night Clock reflects immediately so the Telegram panel text changes on first tap
+        self._req("/api/night_sleep", method="POST", body={"enabled": False})
+        _, _, ns_on = self._req("/api/night_sleep", method="POST", body={})
+        self.assertIn("ON", json.loads(ns_on.decode("utf-8"))["status"])
+        _, _, st_b = self._req("/api/status")
+        self.assertTrue(json.loads(st_b.decode("utf-8"))["night_sleep"])
+        _, _, ns_off = self._req("/api/night_sleep", method="POST", body={})
+        self.assertIn("OFF", json.loads(ns_off.decode("utf-8"))["status"])
+        _, _, st_b = self._req("/api/status")
+        self.assertFalse(json.loads(st_b.decode("utf-8"))["night_sleep"])
+
+    def test_telegram_callback_panel_updates_and_not_modified_ignored(self):
+        bot_cfg = {"DASH_URL": self.base_url, "DASH_TOKEN": "TEST_SECRET_TOKEN_19"}
+        orig_ans = self.bot.answer_callback
+        orig_edit = self.bot.edit_message
+        edits = []
+        toasts = []
+        self.bot.answer_callback = lambda token, cb_id, text="": toasts.append(text)
+        self.bot.edit_message = lambda token, chat_id, msg_id, text, reply_markup=None: edits.append(text)
+        try:
+            cbq = {
+                "id": "cb1",
+                "from": {"id": 123, "is_bot": False},
+                "message": {"message_id": 77, "chat": {"id": 123, "type": "private"}},
+                "data": "dash:p1",
+            }
+            self.bot.handle_callback_query(bot_cfg, "TOKEN", "123", cbq)
+        finally:
+            self.bot.answer_callback = orig_ans
+            self.bot.edit_message = orig_edit
+            self._req("/api/page", method="POST", body={"page": 0})
+        self.assertEqual(toasts, ["Switched to slide 2"])
+        self.assertEqual(len(edits), 1)
+        self.assertIn("Slide: Weather", edits[0])
+
+        # editMessageText "message is not modified" must be swallowed, not logged as an error
+        orig_api = self.bot.tg_api
+        calls = []
+
+        def fake_tg_api(token, method, data=None, timeout=35):
+            calls.append((method, data))
+            if len(calls) == 1:
+                body = io.BytesIO(
+                    b'{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: '
+                    b'specified new message content and reply markup are exactly the same"}'
+                )
+                raise urllib.error.HTTPError("https://api.telegram.org/botX/editMessageText", 400, "Bad Request", {}, body)
+            return {"ok": True}
+
+        self.bot.tg_api = fake_tg_api
+        try:
+            self.bot.edit_message("tok", "1", 42, "same", {"inline_keyboard": []})
+            self.bot.edit_message("tok", "1", 42, "changed", {"inline_keyboard": []})
+        finally:
+            self.bot.tg_api = orig_api
+        self.assertEqual([c[0] for c in calls], ["editMessageText", "editMessageText"])
+        self.assertEqual(calls[1][1]["text"], "changed")
+
     def test_cinema_library_streaming_subtitles_and_progress(self):
         # 1. Theater UI loads cleanly
         code, _, html_b = self._req("/", base=self.cin_url, token=None)
@@ -550,11 +630,13 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("Wall Dashboard v3.0", self.bot.cmd_dash(bot_cfg))
         self.assertIn("Health Score:", self.bot.cmd_health(bot_cfg))
         self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, "newyear"))
+        self.assertIn("Celebration: NEWYEAR", self.bot.cmd_dash(bot_cfg))
         # First-call robustness: invisible chars / spacing variants from mobile keyboards are normalized
         self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, "newyear\u200b"))
         self.assertIn("NEWYEAR", self.bot.cmd_celebrate(bot_cfg, " new year "))
         self.assertIn("Usage: /celebrate", self.bot.cmd_celebrate(bot_cfg, "not-a-mode"))
         self.assertIn("AUTO", self.bot.cmd_celebrate(bot_cfg, "auto"))
+        self.assertIn("Celebration: AUTO", self.bot.cmd_dash(bot_cfg))
         self.assertIn("paused", self.bot.cmd_pause(bot_cfg).lower())
         self.assertIn("playing", self.bot.cmd_play(bot_cfg).lower())
         self.assertIn("paused", self.bot.cmd_slide(bot_cfg, "pause").lower())

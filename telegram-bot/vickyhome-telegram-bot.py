@@ -242,12 +242,37 @@ def send_message(token, chat_id, text, reply_markup=None):
             print(f"[sendMessage error] {last_err}", file=sys.stderr, flush=True)
 
 
+def _http_error_detail(exc):
+    """Extract Telegram's JSON error description from an HTTPError body."""
+    try:
+        raw = exc.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return str(parsed.get("description") or raw)
+    except Exception:
+        pass
+    return raw
+
+
 def edit_message(token, chat_id, message_id, text, reply_markup=None):
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text[:3900]}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
     try:
         tg_api(token, "editMessageText", payload, timeout=10)
+    except urllib.error.HTTPError as e:
+        detail = _http_error_detail(e)
+        if "message is not modified" in detail.lower():
+            return
+        print(f"[editMessage error] HTTP {e.code}: {detail or e.reason}", file=sys.stderr, flush=True)
     except Exception as e:
         if "message is not modified" not in str(e).lower():
             print(f"[editMessage error] {e}", file=sys.stderr, flush=True)
@@ -1442,10 +1467,12 @@ def cmd_dash(cfg):
     tmr_line = f"\nTimer: {tmr // 60:02d}:{tmr % 60:02d}" if tmr is not None else ""
     sleep_tag = " [NIGHT CLOCK]" if data.get("night_sleep") else ""
     pause_tag = " [PAUSED]" if data.get("rotation_paused") else ""
+    cel_mode = str(data.get("celebration_mode", "auto")).upper()
     return (
         f"Wall Dashboard v{data.get('version', '?')}\n"
         f"Health: {data.get('health_score', '--')}/100 ({data.get('health_grade', '--')})\n"
         f"Slide: {data.get('active_page_name', '--')}{pause_tag}{sleep_tag}\n"
+        f"Celebration: {cel_mode}\n"
         f"Theme: {str(data.get('theme', 'auto')).upper()} | Brightness: {bri}%\n"
         f"Weather: {w_d.get('temp', '--')} ({w_d.get('cond', '--')})\n"
         f"System: CPU {sys_d.get('cpu_percent', '--')}% ({sys_d.get('cpu_temp', '--')}C) | "
