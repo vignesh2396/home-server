@@ -1,283 +1,460 @@
-# All-in-One Low-RAM Home Server Suite (`homeserver_2026`)
+# All-in-One Low-RAM Home Server Suite (`homeserver_2026`) - Lean Profile
 
-Turn an old **1 GB RAM / 32-bit laptop** (like a Lenovo IdeaPad S10e running Debian) or a **Raspberry Pi** into a complete, self-hosted home server & smart wall display:
+Turn an old laptop into a complete self-hosted home server: a fullscreen **wall dashboard**, a hardened **Telegram ops bot**, an on-demand **USB security camera**, and an **AI auto-healer** - all designed to run comfortably on ~1 GB RAM with plain Python and systemd.
 
-- **Network-Wide Ad Blocker** (AdGuard Home DNS)
-- **Private Cloud & LAN File Server** (FileBrowser + Copyparty + Samba SMB with Recycle Bin + Safe USB Auto-Mount)
-- **Zero-Config Remote Access** (Tailscale VPN + UFW Firewall + Cockpit Admin HUD)
-- **Projector Home Cinema (`:8096`)** (Netflix-Style 10-Foot Dark Theater UI, D-Pad/Remote Navigation, Resume Watching, `.srt` Subtitles, USB Movie Shelf & VLC/MX Player Links — only ~18 MB RAM!)
-- **7-Slide Fullscreen Wall Dashboard** (Clock, Weather, System/AdGuard Stats, All-Sky ISS Dome & ISRO Launches, 10 km Auto-Popup Flight Radar, and File-Server Photo Frame)
-- **Hardened 2-Way Telegram Ops Bot** (On-demand OpenCV USB Security Camera with JPEG + 8s MP4 alerts, Daily Briefings, Overhead Flight Alerts, ISS Alerts, Gemini AI, and Real-Time SSH/`sudo` Intrusion Alerts)
+This branch (`dev/lean-profile`) ships the **lean profile**: only the core features are installed and enabled by default. Everything else stays in the repository as **archived** code (see [Archived Features](#archived-features)) and can be re-enabled manually later.
 
 ---
 
-## Live Wall Dashboard Screenshots (`1024x576` — `v3.0`)
+## Table of Contents
 
-| Main Dashboard (Clock, Weather, Events & Online Photos) | System Health Slide (Health Score, Bandwidth, Services & Security) |
-| :---: | :---: |
-| ![Main Slide](docs/screenshots/main-slide.png) | ![System Health](docs/screenshots/system-v12.png) |
-
-| Full-Screen All-Sky ISS Dome & ISRO Manifest | Full-Screen 10 km Local Flight Radar (Auto-Popup) |
-| :---: | :---: |
-| ![Sky Dome Slide](docs/screenshots/sky-dome.png) | ![Flight Radar Slide](docs/screenshots/flight-radar.png) |
-
-| Full-Screen File-Server Photo Gallery (Blurred Backdrop) |
-| :---: |
-| ![Server Photos Slide](docs/screenshots/server-photos.png) |
-
-### What's New in `homeserver_2026` v3.0 — Automatic Event & Festival Celebration Engine (2027 Fireworks!)
-- **Auto Event-Triggered Themes & Live Canvas Animations:** Automatically switches the entire wall dashboard palette and renders lightweight (~12 FPS, 0% idle CPU on normal days) Tkinter Canvas animations whenever a holiday or custom event in `~/dashboard_events.json` arrives:
-  - **🎆 New Year 2027 (`Dec 31` live countdown & `Jan 1–2`):** Midnight Royal Gold theme + exploding multi-color **Fireworks** + live `COUNTDOWN TO 2027: HHh MMm SSs` banner!
-  - **🎄 Christmas (`Dec 24–25`):** Evergreen & Crimson Gold theme + gentle drifting **Snowflakes**.
-  - **🪔 Diwali / Deepavali / Karthigai Deepam:** Royal Maroon & Diya Gold theme + floating golden sparks & warm fireworks.
-  - **🌾 Pongal (`Jan 14–17`) / 🇮🇳 Republic & Independence Day (`Jan 26` / `Aug 15`) / 🌙 Eid / 🎂 Birthdays & Anniversaries:** Custom color palettes + confetti, tricolor ribbons, or twinkling starlight!
-- **Instant Preview Anytime:** Press **`[E]`** on the wall display, tap the **Event & Festival Theme** card in the `:8765` Phone Remote (`POST /api/celebration`), or use Telegram **`/celebrate newyear`** (or the **`🎆 2027 Fireworks`** button in `/menu`)!
-
-### Earlier Release Highlights (`v2.0` / `v1.9` / `v1.5`)
-- **Compact 1-Screen Projector Cinema UI (`:8096`, [cinema/vickyhome-cinema.py](cinema/vickyhome-cinema.py)):** Defaults to a clean **Movies** tab (personal phone clips like `Oppo find x9` / `iPhone_Photos` are neatly separated into a **Personal Clips** tab so your movie wall never gets bloated or hard to scroll!), tighter 2:3 vertical poster cards, full spatial D-pad/projector remote navigation across Top Bar ↔ Tabs ↔ Poster Grid ↔ Preview Modal, and a 1-screen **Movie Info Spotlight Modal** (Poster, Cast, Resume %, Favorite, Play/Start Over, VLC/MX Player).
-- **Live Phone-as-Projector Remote (`http://<server-ip>:8096/remote`):** Turn your phone into a wireless touchpad/remote for your projector — **explicit ▶ Play & ⏸ Pause**, `-30s/-15s/+15s/+1m` seek, Volume/Mute, **WebAudio Dialogue Boost (100% / 150% / 200%)** for quiet projector speakers, **Dark/Bright/Vivid Picture Presets**, **Sleep Timer (30m / 60m / 90m)**, **⭐ Favorites**, **🎲 Surprise Me** movie picker, and one-tap movie launching from your phone straight onto the projector!
-- **Interactive Tap-Button Telegram Remote (`/menu`, `/dash`, `/cinema`):** Added Telegram inline button panels (`callback_query` with strict owner-only guard) + explicit **`/play`**, **`/pause`**, **`/slide play`**, **`/slide pause`** (backed by deterministic `POST /api/rotate/set` on `:8765`), plus full Telegram Projector Cinema controls (`/cinema play|pause|stop|back|fwd|boost|sleep 30|surprise|on|off`).
-- **Upgraded Phone Remote (`:8765`):** Separate **▶ Play** & **⏸ Pause** buttons plus direct links to both **Projector Cinema (`:8096`)** and **Projector Phone Remote (`:8096/remote`)**.
-
-### Earlier Release Highlights (`v1.9` / `v1.5` / `v1.2`)
-- **Automatic Movie Posters & Cast (Zero API Key):** IMDb / iTunes HD movie poster & cast caching in `/var/cache/vickyhome-cinema/posters/`, RFC 7233 `206` streaming, `.srt` → WebVTT conversion, USB Drive shelf, and Cinema Mode wall-screen dimmer.
-- **Fresh Non-Repeating Wall Photos & Disk Optimizer:** Multi-market Bing Daily + Picsum continuous rotation with no-repeat shuffle deck (~45 KB/photo) + safe [scripts/disk_optimize.sh](scripts/disk_optimize.sh).
-
-### Earlier Release Highlights (`v1.5` & `v1.2`)
-- **4-Tab Installable PWA Phone Remote (`:8765`):** Added `/manifest.json`, **Projector Cinema (`:8096`)** quick-launch button, constant-time token auth, **Events CRUD manager**, **Alerts & Log viewer**, and **Live Settings editor**.
-- **Unified `0–100` Server Health Score & Proactive Alerts:** Live health score (`OPTIMAL` / `WARN` / `CRITICAL`) on System slide, Phone Remote, `/api/health`, and Telegram `/health`.
-- **Minimal Night Clock Screen & Real-Time Wall Alerts:** Pure-black, burn-in-shifted clock + temp sleep overlay (`[D]`, Phone Remote, `/night`), plus instant wall-screen flashes on security camera or SSH/sudo alerts.
-- **Two-Way Telegram Wall Control & Server Ops:** `/dash`, `/health`, `/slide`, `/theme`, `/banner`, `/brightness`, `/timer`, `/night`, `/cinema`, optional `SECURITY_SCHEDULE`, `scripts/health_watchdog.sh` + `vickyhome-watchdog.timer`, `scripts/backup_configs.sh`, and `scripts/update.sh` (with `--rollback`).
+1. [What the Lean Profile Includes](#1-what-the-lean-profile-includes)
+2. [Archived Features](#2-archived-features)
+3. [Requirements](#3-requirements)
+4. [Install on a Real Server (Step by Step)](#4-install-on-a-real-server-step-by-step)
+5. [Daily Use](#5-daily-use)
+6. [Try It on WSL2 (Windows) - Optional Testbed](#6-try-it-on-wsl2-windows---optional-testbed)
+7. [Maintenance & Ops](#7-maintenance--ops)
+8. [Troubleshooting](#8-troubleshooting)
+9. [Services & Ports](#9-services--ports)
+10. [Repository Layout](#10-repository-layout)
+11. [Security & Safety Notes](#11-security--safety-notes)
 
 ---
 
-## Complete Server Stack & Port Map
+## 1. What the Lean Profile Includes
+
+### Network & Remote Access
+| Feature | What it does |
+| :--- | :--- |
+| **AdGuard Home** | Network-wide DNS ad/tracker blocker for every device on your Wi-Fi (UI on `:8081`, setup on `:3000`) |
+| **Tailscale VPN** | Secure access to your server from anywhere, no router port-forwarding |
+| **UFW Firewall** | Locked down to only the ports the suite needs |
+
+### Wall Dashboard (X11 fullscreen, 6 slides)
+| Slide | What it shows |
+| :---: | :--- |
+| **1. Main** | Clock, live weather + icon, upcoming event reminder, online photo, news ticker |
+| **2. Weather** | 12-hour forecast & rain-chance chart, 5-day outlook, sunrise/sunset, moon phase, AQI |
+| **3. System Health** | CPU/RAM/disk gauges, load, bandwidth, pings, service chips, security-cam status, AdGuard stats, 0-100 health score |
+| **4. Money & Quotes** | Currency exchange rates, day/astronomy info, thought of the day, upcoming events |
+| **5. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
+| **6. Flight Radar** | 10 km overhead radar around home; auto-pops up when a plane is nearby; `[M]` toggles the route map |
+
+Plus: **news ticker**, **themes & night mode**, **festival celebration engine** (fireworks, snow, diya sparks...), **Phone Remote PWA** (`:8765`) and the **dashboard control API**.
+
+### Telegram Bot & Security
+| Feature | What it does |
+| :--- | :--- |
+| **Owner-only hardened bot** | Strict private-chat guard; runs sandboxed as unprivileged user |
+| **Interactive button panels** | `/menu` inline keyboard for dashboard + webcam controls |
+| **Dashboard commands** | Play/pause, slides, theme, celebration, banner, brightness, timer, night clock |
+| **USB security camera** | On-demand motion + person detection with JPEG alerts and MP4 clips |
+| **Quick snapshots** | `/snap` live photo, `/snapshot` security-overlay photo |
+| **Server diagnostics** | `/health`, `/status`, `/temp`, `/ram`, `/disk`, `/top`, `/services`, `/adguard` |
+| **AI assistant** | `/ai <question>` (Gemini) with short chat memory |
+| **Daily briefing & flight recap** | 07:30 briefing, 21:00 flight recap (systemd timers) |
+| **Background flight/space alerts** | Notifies when aircraft are overhead or ISS passes are near |
+| **AI auto-healer** | Every 5 min: diagnoses RAM/CPU/disk/service issues and applies safe allowlisted fixes |
+| **SSH/sudo intrusion alerts** | Instant Telegram alert on logins, brute force and sudo use |
+
+### Ops
+Installer (`install.sh`), health watchdog timer, config backups, safe updater with rollback, disk & server optimizers, X11 desktop autostart, USB webcam udev fix, automated test suite, docs.
+
+---
+
+## 2. Archived Features
+
+These are **kept in the repository** but are **not installed or enabled** by `install.sh` in the lean profile. They are also hidden from the bot menus, dashboard slides and remote UI.
+
+| Archived feature | Where the code lives |
+| :--- | :--- |
+| **FileBrowser** web file manager (`:8080`) | `systemd/filebrowser.service` |
+| **Copyparty** drag-and-drop uploader (`:3923`) | `systemd/copyparty.service`, `config/copyparty.env.example` |
+| **Samba** LAN share (SMB + recycle bin) | `config/smb.conf.example` |
+| **Cockpit** admin HUD (`:9090`) | installed via apt only when chosen manually |
+| **USB auto-mount** | `scripts/auto_usb_mount.sh`, `udev/99-auto-usb-mount.rules` |
+| **Server Photos slide** (photo frame) | `dashboard/newdash25.py` (page 6 code) |
+| **Night clock-only screen, proactive alerts, shortcut hints, banners overlay, IoT integrations** | inside the dashboard/bot code |
+| **Projector Cinema** (`:8096`, web UI, phone remote, 4K clarity engine) and its `/cinema` bot commands | `cinema/vickyhome-cinema.py`, `systemd/vickyhome-cinema.service`, `config/vickyhome-cinema.conf.example` |
+
+The bot still answers `/cinema` with a short notice that cinema is archived, so nothing silently breaks.
+
+---
+
+## 3. Requirements
+
+- An old **Debian / Ubuntu / Xubuntu** laptop (or Raspberry Pi OS), 64-bit recommended.
+- ~1 GB RAM is enough. The dashboard needs an **X11 desktop session** (any lightweight desktop).
+- Internet connection during install.
+- Optional (but recommended): a USB webcam, a Telegram bot token, a Gemini API key, a Tailscale account, and AdGuard Home as your DNS.
+
+---
+
+## 4. Install on a Real Server (Step by Step)
+
+> ⚠️ Do **not** run the installer inside WSL unless you pass `--allow-wsl` (see [section 6](#6-try-it-on-wsl2-windows---optional-testbed)). It detects WSL and stops with a clear message.
+
+**Step 1 - Clone the repo**
+
+```bash
+git clone https://github.com/techtrainer20/Homeserver_2026.git homeserver_2026
+cd homeserver_2026
+```
+
+**Step 2 - Run the installer**
+
+```bash
+sudo bash install.sh          # interactive: asks yes/no for each of the 8 steps
+# or install everything without questions:
+sudo bash install.sh --all
+```
+
+The 8 installer steps are:
+
+1. Base system & Python packages (tk, PIL, OpenCV, ffmpeg, fswebcam, v4l-utils...)
+2. AdGuard Home
+3. Tailscale
+4. Wall dashboard (6 slides) + X11 autostart entry
+5. Telegram bot + security camera + SSH/sudo alerts + webcam udev fix
+6. AI auto-healer
+7. Health watchdog + config backup
+8. UFW firewall rules (`22`, `53/tcp+udp`, `3000`, `8081`, `8765`, Tailscale interface)
+
+**Step 3 - Finish the AdGuard Home wizard**
+
+1. Open `http://<server-ip>:3000` in your browser.
+2. Set the **Admin Web Interface** port to `8081` and the **DNS Server** port to `53`.
+3. (Optional, network-wide ad blocking) point your router's DNS to `<server-ip>`.
+
+**Step 4 - Link Tailscale**
+
+```bash
+sudo tailscale up
+```
+
+Sign in on the server and on your phone.
+
+**Step 5 - Configure the dashboard**
+
+Edit `~/dashboard_config.json` (created from the example):
+
+- `location_name`, `latitude`, `longitude`
+- `phone_control.token` - a long random secret for the Phone Remote / API
+- `adguard` username/password (optional)
+
+**Step 6 - Configure the Telegram bot**
+
+```bash
+sudo nano /etc/vickyhome-tgbot.conf
+```
+
+Fill in:
+
+- `TELEGRAM_BOT_TOKEN` (from `@BotFather`)
+- `TELEGRAM_CHAT_ID` (your numeric ID, get it from `@userinfobot`)
+- `DASH_URL=http://127.0.0.1:8765` and `DASH_TOKEN` (same token as step 5)
+- optional `GEMINI_API_KEY` for the AI assistant
+- optional `SNAP_DEVICE` / `SECURITY_DEVICE` if you want to force a specific `/dev/video*` (normally leave empty - the bot auto-detects: external USB webcam first, built-in as fallback)
+
+**Step 7 - Configure alerts and the AI healer** (optional)
+
+```bash
+sudo nano /etc/vickyhome-alerts.conf    # SSH/sudo alert options
+sudo nano /etc/vickyhome-ai-healer.conf # GEMINI_API_KEY, AUTO_HEAL=1
+```
+
+**Step 8 - Start the services**
+
+```bash
+sudo systemctl start vickyhome-telegram-bot vickyhome-auth-alert
+sudo systemctl start vickyhome-briefing.timer vickyhome-flight-recap.timer
+sudo reboot    # the dashboard autostarts with your desktop session
+```
+
+**Step 9 - Verify**
+
+```bash
+python3 tests/test_v30.py        # 16 automated tests
+systemctl status vickyhome-telegram-bot vickyhome-watchdog.timer vickyhome-ai-healer.timer
+```
+
+Send `/help` to your bot in Telegram - if it answers, everything is wired up.
+
+---
+
+## 5. Daily Use
+
+### Wall display keyboard shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `←` / `→` or `1-6` | Previous / next / jump to slide |
+| `Space` | Pause/resume auto-rotation |
+| `S` | Jump to Sky Dome (on it: `1-3` picks ISS passes) |
+| `M` | Flight Radar / route map |
+| `T` | Cycle theme (Day / Evening / Night / OLED) |
+| `E` | Preview celebration themes |
+| `D` | Night Clock screen (any key wakes) |
+| `F` | Toggle 12h/24h clock |
+| `B` | Night dim |
+| `R` | Reload config & events |
+| `H` | Show key hints |
+| `Esc` | Quit |
+
+### Phone Remote
+
+Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (slides, play/pause, themes, celebration, brightness, timer...), **Events**, **Alerts**, **Settings**.
+
+### Telegram commands (send `/help` for the live list)
+
+```
+Dashboard:  /menu  /dash  /play  /pause  /slide  /theme  /celebrate  /banner
+            /brightness  /timer  /night  /heal
+Security:   /security_on  /security_off  /security_status  /snapshot  /snap
+System/AI:  /health  /status  /temp  /ram  /top  /disk  /services  /adguard
+            /ai  /clear  /flights  /recap  /sky  /briefing  /help
+```
+
+---
+
+## 6. Try It on WSL2 (Windows) - Optional Testbed
+
+You can run the whole suite inside **WSL2 Ubuntu** to try it before deploying to the laptop. This is a testbed only: AdGuard DNS, UFW enforcement, auth.log alerts and real webcam hardware behave differently than on a real host.
+
+**Setup notes**
+
+- Enable systemd in WSL: add `systemd=true` under `[boot]` in `/etc/wsl.conf`, then `wsl --shutdown`.
+- Install the same apt packages as `install.sh` (tk, PIL, OpenCV, numpy, ffmpeg, fswebcam, v4l-utils, xvfb, imagemagick, x11-utils...).
+- The installer refuses to run in WSL by default; for a disposable testbed you may use:
+
+```bash
+sudo bash install.sh --allow-wsl
+```
+
+- Keep the distro alive while testing (WSL stops idle distros after a few seconds, killing the dashboard). From Windows:
+
+```powershell
+wsl -d Ubuntu-24.04 -- sleep infinity
+```
+
+### 6a. See the wall dashboard from Windows
+
+WSL runs the dashboard headless (on a virtual Xvfb display), so you can't see it directly on Windows 10 (no WSLg). Two options:
+
+#### Option A - Live view in your browser (no installs)
+
+Inside WSL, capture the virtual screen every few seconds into a folder you can read from Windows:
+
+```bash
+while true; do
+  sudo -u $USER env DISPLAY=:99 import -window root png:/tmp/live.png && cp /tmp/live.png ~/live.png
+  sleep 3
+done
+```
+
+Create `~/live.html` and open it in Edge/Chrome:
+
+```html
+<!doctype html>
+<html><body style="background:#000;text-align:center">
+  <img id="w" src="live.png" style="max-width:100vw">
+  <script>setInterval(()=>{document.getElementById('w').src='live.png?'+Date.now()},3000)</script>
+</body></html>
+```
+
+You get a near-live view of the wall, refreshing every 3 seconds. (`import` is from ImageMagick; the `png:` prefix matters when the temp file has no `.png` extension.)
+
+#### Option B - Real interactive window with VcXsrv (mouse + keyboard)
+
+Windows 10 has no WSLg, so install an X server for Windows:
+
+1. **Install VcXsrv**
+
+   ```powershell
+   winget install --id marha.VcXsrv --exact
+   # or download from https://github.com/marchaesen/vcxsrv/releases
+   ```
+
+2. **Allow it through the Windows Firewall** (first time only, in an admin PowerShell):
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "VcXsrv X11" -Direction Inbound `
+     -Program "C:\Program Files\VcXsrv\vcxsrv.exe" -Action Allow
+   ```
+
+3. **Start VcXsrv** (1024x576 is the wall resolution; `-ac` allows the WSL client):
+
+   ```powershell
+   & 'C:\Program Files\VcXsrv\vcxsrv.exe' :0 -ac -screen 0 1024x576x24 +xinerama -wgl -clipboard
+   ```
+
+4. **Stop the headless dashboard and start the windowed one** in WSL:
+
+   ```bash
+   sudo systemctl stop vickyhome-dash.service
+   sudo pkill -f newdash25.py
+   export DISPLAY=$(ip route show default | awk '{print $3}'):0   # e.g. 172.x.x.1:0
+   python3 ~/home-server/dashboard/newdash25.py
+   ```
+
+   A 1024x576 window with the full wall dashboard appears on your desktop. Click buttons, press `1-6`, arrows, etc.
+
+5. **Go back to headless mode** (dashboard in the background, seen only via the Phone Remote / screenshots):
+
+   ```bash
+   # close the VcXsrv window first (or: powershell Stop-Process -Name vcxsrv)
+   sudo pkill -f newdash25.py
+   sudo systemctl start vickyhome-dash.service
+   ```
+
+   The service runs the dashboard on the virtual display `:99` again. Check it with:
+
+   ```bash
+   curl -s "http://127.0.0.1:8765/api/status?token=<your-token>"
+   ```
+
+### 6b. Webcam passthrough in WSL (usbipd)
+
+WSL2 does not see Windows USB devices directly. To test `/snap` and `/snapshot` with your real webcam:
+
+1. **Install usbipd-win** on Windows:
+
+   ```powershell
+   winget install --id dorssel.usbipd-win --exact
+   ```
+
+2. **Share the device once** (admin PowerShell; `usbipd list` shows the BUSID):
+
+   ```powershell
+   usbipd bind --busid <BUSID>
+   ```
+
+3. **Attach it after every WSL restart / re-plug** (no admin needed; `--hardware-id` survives BUSID changes):
+
+   ```powershell
+   usbipd attach --wsl --hardware-id 046d:094c   # your webcam's VID:PID from usbipd list
+   ```
+
+4. **Prepare WSL**:
+
+   ```bash
+   sudo apt install linux-tools-virtual hwdata fswebcam v4l-utils
+   sudo modprobe vhci-hcd uvcvideo
+   ls /dev/video* /dev/v4l/by-id
+   ```
+
+5. Test in Telegram: `/snap` and `/snapshot`.
+
+On a real laptop this is unnecessary - the webcam is detected directly.
+
+> **Note on image quality in WSL:** the USB/IP link can corrupt large video frames. The bot detects garbled frames automatically and renegotiates a smaller capture size (e.g. 320x240) that arrives intact, so images stay usable instead of striped. Full resolution works on real hardware.
+
+---
+
+## 7. Maintenance & Ops
+
+| Task | Command |
+| :--- | :--- |
+| Safe update (pull, backup, validate, deploy) | `sudo bash scripts/update.sh` |
+| Roll back the last update | `sudo bash scripts/update.sh --rollback` |
+| Backup private configs (keeps last 7 archives) | `sudo bash scripts/backup_configs.sh` |
+| Run the automated test suite | `python3 tests/test_v30.py` |
+| Disk cleanup (APT cache, journals, logs, thumbnails - never media/configs) | `sudo bash scripts/disk_optimize.sh` |
+| Server tuning report | `sudo bash scripts/optimize_server.sh` |
+| Reinstall the AI healer | `sudo bash scripts/install_ai_healer.sh` |
+| Watchdog status | `systemctl status vickyhome-watchdog.timer` and `/var/log/vickyhome-watchdog.log` |
+| AI healer status | `systemctl status vickyhome-ai-healer.timer`, or Telegram `/heal report` |
+
+Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30 and **flight recap** at 21:00.
+
+---
+
+## 8. Troubleshooting
+
+| Problem | Fix |
+| :--- | :--- |
+| `/snap` says *"No webcam detected"* | Check `ls /dev/video*`. On WSL, re-run `usbipd attach --wsl --hardware-id <VID:PID>`. Check the camera isn't held by another process (`sudo fuser -v /dev/video0`). |
+| Snapshots are striped / half gray | Corrupt USB frames over USB/IP. The bot already retries smaller sizes; if it persists, use a different USB port or test on real hardware. |
+| Dashboard visible only from screenshots in WSL | Expected - WSL is headless. Use the Phone Remote or the VcXsrv window (section 6a). |
+| VcXsrv window never appears | Firewall rule missing (section 6a step 2), or `DISPLAY` wrong inside WSL (`echo $DISPLAY` should be `<windows-ip>:0`). |
+| Remote page shows old service chips | Refresh the browser page. |
+| Bot silent | `journalctl -u vickyhome-telegram-bot -n 50`; verify token/chat id in `/etc/vickyhome-tgbot.conf`; only the owner chat is allowed. |
+| Gemini returns 404 | The model was retired. Use a current alias such as `GEMINI_MODEL=gemini-flash-latest` in the bot/healer configs. |
+| Dashboard cannot bind port 8765 | Another dashboard instance is running: `sudo pkill -f newdash25.py`, then start the service again. |
+| Rotate leaked secrets | BotFather `/revoke` for the bot token; regenerate the Gemini key at aistudio.google.com; update the configs and restart services. |
+
+---
+
+## 9. Services & Ports
 
 | Service | Port / Protocol | Purpose |
 | :--- | :---: | :--- |
-| **AdGuard Home** | `53/udp,tcp` & `:8081` (`:3000` setup) | Network-wide DNS ad & tracker blocking for every phone/TV on your Wi-Fi |
-| **Projector Cinema** | `:8096` | Netflix-style dark movie theater over `/home/shared` & USB drives (D-pad remote, Resume, `.srt` subtitles, VLC/MX links) |
-| **FileBrowser** | `:8080` | Clean web file manager over `/home/shared` (upload wall photos to `dashboard_photos` & movies to `Movies`) |
-| **Copyparty** | `:3923` | Ultra-fast drag-and-drop file upload, resumable transfers & `/shr` share links |
-| **Samba (SMB)** | `445/tcp` | Native Windows/macOS/Android LAN drive (`\\<server-ip>\shared`) with `.recycle` trash |
-| **Wall Dashboard & Remote** | X11 + `:8765` | 7-slide fullscreen Tkinter display + mobile browser control panel |
-| **Cockpit Server HUD** | `:9090` (HTTPS) | Browser-based Linux system monitor, terminal & service manager |
-| **Tailscale VPN** | `tailscale0` | Encrypted remote access to all services from anywhere without router port-forwarding |
-| **Telegram Ops & Security Bot** | Outbound HTTPS | 2-way owner-only Telegram bot + on-demand OpenCV USB security camera |
-| **SSH & `sudo` Auth Alert** | Outbound HTTPS | Instant phone push alerts (Telegram / `ntfy.sh`) on SSH logins, brute-force & `sudo` |
-| **Safe USB Auto-Mount** | `udev` | Plug in any formatted USB flash drive -> auto-mounts into `/home/shared/USB-Drive` |
+| AdGuard Home | `53/udp,tcp` & `:8081` (`:3000` first run) | Network-wide DNS ad blocking |
+| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 6-slide wall display + mobile control panel |
+| SSH | `22/tcp` | Remote shell (UFW opens this first to avoid lockout) |
+| Tailscale VPN | `tailscale0` interface | Encrypted remote access from anywhere |
+| UFW Firewall | - | Only the ports above are opened |
+| Telegram bot, auth alerts | outbound HTTPS | Bot, security cam, SSH/sudo alerts |
+| Watchdog, AI healer, briefing, recap | systemd timers | No open ports |
 
 ---
 
-## Full-Stack Architecture
-
-```mermaid
-flowchart TB
-    subgraph Network["Network, Security & Remote Access"]
-        AGH["AdGuard Home<br/>DNS :53 / UI :8081"]
-        TS["Tailscale VPN (tailscale0)"]
-        UFW["UFW Firewall"]
-        COCKPIT["Cockpit HUD (:9090)"]
-    end
-
-    subgraph Storage["Private Cloud & Shared Storage (/home/shared)"]
-        FB["FileBrowser (:8080)"]
-        CP["Copyparty (:3923)"]
-        SMB["Samba SMB + Recycle Bin"]
-        USB["Safe USB Auto-Mount<br/>/media/usbdrive -> USB-Drive"]
-        PHOTOS["/home/shared/dashboard_photos"]
-        FB --- PHOTOS
-        CP --- PHOTOS
-        SMB --- PHOTOS
-        USB --- FB
-    end
-
-    subgraph Display["Wall Display (X11 1024x576)"]
-        DASH["newdash25.py<br/>7 Slides + News Bar"]
-        HTTP["Phone Remote API (:8765)"]
-        DASH --- HTTP
-    end
-
-    subgraph Bot["Hardened systemd Services (vickybot)"]
-        TGBOT["vickyhome-telegram-bot.py<br/>OpenCV Security Cam + Alerts + AI"]
-        TIMERS["systemd Timers<br/>07:30 Briefing / 21:00 Flight Recap"]
-        AUTH["vickyhome-auth-alert.py<br/>/var/log/auth.log Monitor"]
-    end
-
-    subgraph Cameras["Dual USB Webcams (/dev/v4l/by-id)"]
-        CAM1["External USB HD Cam (/dev/video0)"]
-        CAM2["Built-in Webcam (/dev/video2)"]
-    end
-
-    PHOTOS -->|symlink ~/slides_local| DASH
-    AGH -->|Stats API| DASH
-    AGH -->|Stats API| TGBOT
-    CAM1 -->|On-demand /security_on & /snapshot| TGBOT
-    CAM2 -->|On-demand /snap| TGBOT
-    HTTP -->|10 km Flight Cache| TGBOT
-    TGBOT -->|JPEG / MP4 / Alerts| TG["Telegram Owner Chat"]
-    TIMERS --> TGBOT
-    AUTH -->|SSH & sudo Alerts| TG
-```
-
----
-
-## One-Command Full Installation (Debian / Ubuntu / Raspberry Pi OS)
-
-Clone the repository onto your server and run the interactive installer (`install.sh` lets you pick **every** component or skip any you don't need — pass `--all` to install everything automatically):
-
-```bash
-git clone https://github.com/techtrainer20/homeserver_2026.git
-cd homeserver_2026
-sudo bash install.sh
-```
-
-After `install.sh` completes, finish these 4 quick personalization steps:
-
-1. **AdGuard Home Ad-Blocker Setup (`:3000` -> `:8081`):**
-   - Open `http://<server-ip>:3000` in your browser.
-   - Set **Admin Web Interface** port to `8081` (so FileBrowser keeps `8080`) and **DNS Server** port to `53`.
-   - Point your home Wi-Fi router's Primary DNS to `<server-ip>` to block ads across all phones, TVs, and laptops automatically.
-2. **Dashboard Settings (`~/dashboard_config.json`):**
-   - Set your `location_name`, `latitude`, `longitude`, `phone_control.token`, and `adguard` credentials.
-   - Upload photos (`.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.gif`) into `/home/shared/dashboard_photos` via FileBrowser (`:8080`), Copyparty (`:3923`), or Samba (`\\<server-ip>\shared`) — they appear automatically on **Page 6 (`Server Photos`)**!
-3. **Telegram Bot & Auth Alerts (`/etc/vickyhome-tgbot.conf` & `/etc/vickyhome-alerts.conf`):**
-   - Create a bot via `@BotFather` and get your numeric Telegram user ID via `@userinfobot`.
-   - Fill in `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and optionally `GEMINI_API_KEY` and `ADGUARD_PASS`, then start the services:
-     ```bash
-     sudo systemctl start \
-       vickyhome-telegram-bot.service \
-       vickyhome-auth-alert.service \
-       vickyhome-briefing.timer \
-       vickyhome-flight-recap.timer
-     ```
-4. **Tailscale Remote Access:**
-   - Run `sudo tailscale up` and sign in on both your server and phone to access FileBrowser, Copyparty, AdGuard Home, Cockpit, and the Dashboard Phone Remote securely from anywhere in the world.
-
----
-
-## Feature Highlights
-
-### 7-Slide Fullscreen Wall Dashboard (`dashboard/newdash25.py`)
-Engineered in pure Python (`tkinter` + `Pillow`) with zero browser/Electron overhead (~1 GB RAM friendly):
-- **Page 0 — Main:** Clock (`12h`/`24h`), live weather + animated icon, upcoming reminders, and online Bing/Picsum photos.
-- **Page 1 — Weather Detail:** 12-hour forecast & rain-chance chart, sunrise/sunset, and moon phase.
-- **Page 2 — System Health (`v1.2`):** CPU/RAM/Network 3-series sparklines, load average, disk & USB drive free space, router/internet ping, real-time RX/TX bandwidth, live core service chips (`AGH`, `FB`, `CP`, `SMB`, `TS`, `BOT`), Security Camera armed/event status, Tailscale status, and live **AdGuard Home** blocked queries.
-- **Page 3 — Money & Quotes:** Currency/metals widget & daily quote card.
-- **Page 4 — All-Sky ISS Dome & Space:** Stereographic sky dome with animated visible ISS pass arcs (`max elevation >= 25°`), real-time ISS telemetry, sun/moon almanac, and upcoming ISRO launches (`42° NE` beacon).
-- **Page 5 — 10 km Flight Radar (Auto-Popup):** Dark CartoDB map tiles with `5 km` / `10 km` rings. Automatically switches full-screen whenever an aircraft enters `10 km` (`adsb.fi`/`OpenSky` + `adsbdb` routes) and restores the previous slide once clear.
-- **Page 6 — Server Photos Gallery:** Recursively displays uploaded photos from `/home/shared/dashboard_photos` with EXIF rotation and an ambient blurred backdrop (zero portrait cropping).
-
-### Hardened Telegram Bot & On-Demand OpenCV USB Security Camera (`telegram-bot/vickyhome-telegram-bot.py`)
-Runs as unprivileged user `vickybot` inside a strict `systemd` sandbox (`ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `DevicePolicy=closed`, strict private-chat owner-only guard):
-- **Inactive by Default (0% Idle CPU):** USB webcam stays closed until you send `security` or `/security_on`.
-- **Motion + Person Detection:** Streams `640x480` V4L2 frames via `ffmpeg` into OpenCV `MOG2` background subtraction + conditional `HOG` person detection (`0.06s`/check).
-- **Instant Photo + 8s Video Clip:** Immediately sends an annotated JPEG (`PERSON` / `MOTION` bounding boxes + timestamp) and an ~8-second H.264 MP4 clip (including ~1.8s pre-motion buffer) with a `45s` anti-spam cooldown and persistent timestamped log (`/var/lib/vickyhome-tgbot/security_events.log`).
-- **Dual Camera Support:** External USB webcam handles `/security_on` & `/snapshot`; built-in laptop webcam stays separate for `/snap` (using persistent `/dev/v4l/by-id/` symlinks).
-- **Generic USB Webcam Fix (`udev/99-usb-webcam-power.rules`):** Prevents cheap UVC webcams from hitting kernel `-75`/`-32` (`Input/output error`) after USB autosuspend.
-
----
-
-## Telegram Commands & Dashboard Shortcuts
-
-| Telegram Command | Action |
-| :--- | :--- |
-| `/menu` / `/dash` | Open interactive **tap-button remote** (Play, Pause, Slides, Cinema, Security) |
-| `/play` / `/pause` | Explicitly **Play/Resume** or **Pause** wall dashboard slide rotation |
-| `/health` | Unified `0–100` server health score & active warnings |
-| `/slide <1-7\|name\|next\|play\|pause>` | Switch wall display slides or control auto-rotation remotely |
-| `/theme <auto\|day\|evening\|night\|oled>` | Switch wall display theme remotely |
-| `/celebrate <auto\|newyear\|christmas\|diwali\|pongal\|tricolor\|birthday\|off>` | Trigger/preview festival themes & **2027 Fireworks** on wall display |
-| `/banner <text\|clear>` | Show a banner on the wall display (`!text` = urgent red, `?text` = amber) |
-| `/brightness <20-100>` / `/timer <mins>` / `/night <on\|off>` | Adjust brightness, countdown timer, or minimal Night Clock screen |
-| `/cinema [play\|pause\|stop\|back\|fwd\|boost\|sleep 30\|surprise\|on\|off]` | Interactive Projector Cinema (`:8096`) remote buttons & Cinema Mode |
-| `/security_on` or `security` | Arm USB webcam motion & person security monitoring |
-| `/security_off` or `security off` | Disarm monitoring and close webcam immediately |
-| `/security_status` | Show armed state, cooldown, camera path & recent event log |
-| `/snapshot` | Instant photo from external USB security webcam |
-| `/snap` (`/cam`, `/photo`) | Instant photo from built-in webcam |
-| `/flights` / `/recap` | Live aircraft within `10 km` & daily `9:00 PM` recap |
-| `/sky` / `/briefing` | ISS passes, ISRO launches, weather & morning server briefing |
-| `/status`, `/temp`, `/ram`, `/disk`, `/top`, `/services`, `/adguard` | Live server diagnostics & AdGuard stats |
-| `/ai <question>` or plain text | Gemini AI assistant (`/clear` resets chat memory) |
-
-**Dashboard Keyboard Shortcuts:** `[<-/->]` or `[1-7]` Switch slide · `[Space]` Pause rotation · `[N]` Next photo · `[P]` Server Photos · `[S]` Sky Dome (`[1-3]` selects ISS pass on Sky Dome) · `[M]` Flight Radar · `[T]` Cycle theme (`Day`/`Evening`/`Night`/`OLED`) · `[D]` Minimal Night Clock · `[B]` Night dim · `[F]` 12/24h · `[R]` Reload config/events · `[H]` Hints · `[Esc]` Exit
-
----
-
-## Upgrading & Automated Verification (`v1.9`)
-
-- **Safe One-Command Update (preserves all secrets & configs, validates syntax before deploy):**
-  ```bash
-  sudo bash scripts/update.sh          # pull, backup, verify, deploy
-  sudo bash scripts/update.sh --rollback  # restore .bak files if needed
-  ```
-- **Private Config Backup (`0600` archives in `/var/backups/homeserver_2026/`, keeps last 7):**
-  ```bash
-  sudo bash scripts/backup_configs.sh
-  ```
-- **Run Automated Test Suite (zero external dependencies):**
-  ```bash
-  python3 tests/test_v30.py
-  ```
-
----
-
-## Repository Layout
+## 10. Repository Layout
 
 ```text
 homeserver_2026/
-├── install.sh                             # Interactive full-stack home server installer (v1.9)
-├── README.md                              # Full architecture & setup guide
-├── LICENSE                                # MIT License
-├── requirements.txt                       # Python dependencies
-├── cinema/
-│   └── vickyhome-cinema.py                # Lightweight Netflix-style Projector Cinema server (:8096) (v1.9)
+├── install.sh                        # Lean installer (8 steps; --all, --allow-wsl, --help)
+├── README.md                         # This guide
+├── requirements.txt                  # Python dependencies
 ├── dashboard/
-│   ├── newdash25.py                       # 7-slide fullscreen wall dashboard + :8765 PWA remote (v1.9)
-│   ├── start_dashboard.sh                 # Single-instance launcher with crash-guard & log cap
-│   ├── dashboard.desktop.example          # X11 desktop autostart entry
-│   └── dashboard_config.example.json      # Sanitized dashboard configuration template
+│   ├── newdash25.py                  # 6-slide wall dashboard + :8765 Phone Remote/API
+│   ├── start_dashboard.sh            # Single-instance launcher with crash guard
+│   ├── dashboard.desktop.example     # X11 autostart entry
+│   └── dashboard_config.example.json # Dashboard config template
 ├── telegram-bot/
-│   ├── vickyhome-telegram-bot.py          # Hardened 2-way Telegram bot + dashboard/cinema control + OpenCV cam (v1.9)
-│   └── vickyhome-auth-alert.py            # Real-time SSH & sudo login/intrusion alert daemon (v1.9)
+│   ├── vickyhome-telegram-bot.py     # Hardened bot + webcam security + AI + dashboard control
+│   └── vickyhome-auth-alert.py       # SSH/sudo intrusion alert daemon
 ├── config/
-│   ├── vickyhome-cinema.conf.example      # Projector Cinema config template (v1.9)
-│   ├── vickyhome-tgbot.conf.example       # Sanitized Telegram bot config template
-│   ├── vickyhome-alerts.conf.example      # Sanitized SSH/sudo alert config template
-│   ├── copyparty.env.example              # Sanitized Copyparty credentials template
-│   └── smb.conf.example                   # Samba LAN share + Recycle Bin config template
+│   ├── vickyhome-tgbot.conf.example        # Bot config template
+│   ├── vickyhome-alerts.conf.example       # Auth-alert config template
+│   ├── vickyhome-ai-healer.conf.example    # AI healer config template
+│   ├── vickyhome-cinema.conf.example       # ARCHIVED cinema template
+│   ├── copyparty.env.example               # ARCHIVED copyparty template
+│   └── smb.conf.example                    # ARCHIVED Samba template
 ├── scripts/
-│   ├── auto_usb_mount.sh                  # Safe, non-destructive USB drive auto-mount script
-│   ├── disk_optimize.sh                   # Safe APT/journal/log disk optimizer (never touches media/configs)
-│   ├── health_watchdog.sh                 # 0% idle-RAM service auto-healer & thermal/disk monitor
-│   ├── backup_configs.sh                  # Private 0600 config backup with 7-archive retention
-│   └── update.sh                          # Syntax-verified one-command updater & rollback helper
-├── systemd/
-│   ├── vickyhome-cinema.service           # Lightweight Projector Cinema (:8096) (v1.9)
-│   ├── filebrowser.service                # FileBrowser (:8080)
-│   ├── copyparty.service                  # Copyparty (:3923)
-│   ├── vickyhome-telegram-bot.service     # Hardened Telegram bot & security cam
-│   ├── vickyhome-auth-alert.service       # Real-time SSH/sudo alert monitor
-│   ├── vickyhome-briefing.service/.timer  # Daily 7:30 AM briefing
-│   ├── vickyhome-flight-recap.service/.timer # Daily 9:00 PM flight recap
-│   └── vickyhome-watchdog.service/.timer  # 5-minute health watchdog timer
+│   ├── update.sh                    # Safe updater with --rollback
+│   ├── backup_configs.sh            # Private config backups (7 kept)
+│   ├── health_watchdog.sh           # Service/thermal/disk auto-healer
+│   ├── vickyhome-ai-healer.py       # AI diagnostics + safe auto-fixes
+│   ├── install_ai_healer.sh         # Installs the healer + timer
+│   ├── disk_optimize.sh             # Safe disk cleanup
+│   ├── optimize_server.sh           # Server tuning
+│   └── auto_usb_mount.sh            # ARCHIVED USB auto-mount
+├── systemd/                         # Units & timers (cinema/filebrowser/copyparty = archived)
 ├── udev/
-│   ├── 99-auto-usb-mount.rules            # Safe USB partition auto-mount rule
-│   └── 99-usb-webcam-power.rules          # Disables broken UVC USB webcam autosuspend
+│   ├── 99-usb-webcam-power.rules     # Webcam autosuspend fix
+│   └── 99-auto-usb-mount.rules       # ARCHIVED USB auto-mount
+├── cinema/                          # ARCHIVED projector cinema
 ├── tests/
-│   └── test_v30.py                        # Automated unit, BMP, HTTP, Cinema, Celebration & Telegram E2E suite
-└── docs/screenshots/                      # Privacy-blurred live dashboard screenshots
+│   └── test_v30.py                  # 16 automated tests (Windows + Linux portable)
+└── docs/screenshots/                # Dashboard screenshots
 ```
 
 ---
 
-## Security & Safety Notes
-- **Zero Secrets Committed:** All tokens, passwords, API keys, and chat IDs are strictly excluded via `.gitignore`; real configurations live only locally under `/etc/` and `~/dashboard_config.json`.
-- **Safe USB Auto-Mount:** `scripts/auto_usb_mount.sh` strictly mounts already-formatted removable partitions and **never** runs `fdisk` or `mkfs` on disks.
-- **UFW Firewall Safety:** `install.sh` opens `22/tcp` (SSH) before enabling UFW to prevent remote lockouts.
+## 11. Security & Safety Notes
+
+- **No secrets in git:** tokens, passwords and API keys live only in `/etc/vickyhome-*.conf` and `~/dashboard_config.json` (excluded via `.gitignore`).
+- **Owner-only bot:** every message and inline-button callback is checked against your private chat ID; anything else is rejected.
+- **Sandboxed bot service:** unprivileged user, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`.
+- **AI healer is allowlisted:** it can only restart known services or clear caches/trim logs; it can never run arbitrary shell commands, reboot, or touch SSH.
+- **Safe USB auto-mount (archived):** never formats disks.
+- **UFW safety:** SSH (`22`) is allowed before the firewall is enabled, so a remote install can't lock you out.
+- **Rotate secrets** if a token was ever pasted into a chat or terminal log.
 
 ---
 
 ## License
-MIT License — see [LICENSE](LICENSE).
+
+MIT License - see [LICENSE](LICENSE).
