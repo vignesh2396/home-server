@@ -650,6 +650,50 @@ def resolve_v4l_device(preferred_path="", fallback_path=None):
     return None, None
 
 
+def _parse_resolution(spec, default=(1280, 720)):
+    m = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", str(spec or ""))
+    if not m:
+        return default
+    return max(160, int(m.group(1))), max(120, int(m.group(2)))
+
+
+def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
+    """Grab a JPEG from a V4L2 device via OpenCV/MJPG (robust against partial USB frames).
+
+    Returns (jpeg_bytes | None, error | None).
+    """
+    if not _ensure_cv2():
+        return None, "OpenCV not available"
+    cap = None
+    try:
+        cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            return None, f"cannot open {device_path}"
+        # MJPG is compressed: fewer bytes over USB and frames arrive whole.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
+        frame = None
+        for _ in range(max(1, int(skip_frames))):
+            ok, fr = cap.read()
+            if ok and fr is not None:
+                frame = fr
+        if frame is None:
+            return None, "no frames received"
+        ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok_enc:
+            return None, "JPEG encode failed"
+        return buf.tobytes(), None
+    except Exception as e:
+        return None, f"OpenCV capture error ({e})"
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+
 def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
     if not SNAP_LOCK.acquire(blocking=False):
         return None, "Camera is already busy capturing a photo. Try again in a few seconds."
@@ -657,6 +701,12 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
         resolved, _ = resolve_v4l_device(device or "", fallback_device)
         if not resolved:
             return None, NO_CAMERA_MSG
+        # Preferred path: OpenCV/MJPG (whole frames even on flaky USB links; also used by
+        # the security monitor). fswebcam stays as fallback when OpenCV is unavailable.
+        width, height = _parse_resolution(resolution)
+        cv_jpg, _cv_err = _cv2_capture_jpeg(resolved, width=width, height=height, skip_frames=max(3, skip_frames // 2))
+        if cv_jpg:
+            return cv_jpg, None
         with tempfile.TemporaryDirectory(prefix="vickysnap_") as tmpdir:
             out_path = os.path.join(tmpdir, "snap.jpg")
             res = subprocess.run(
@@ -695,8 +745,62 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
         SNAP_LOCK.release()
 
 
+class _Cv2V4L2Stream:
+    """V4L2 BGR frame stream via OpenCV/MJPG (whole frames even on flaky USB links)."""
+
+    def __init__(self, device, width=640, height=480, fps=None, max_frames=None):
+        self.device = device
+        self.width = int(width)
+        self.height = int(height)
+        self.max_frames = max_frames
+        self.frame_count = 0
+        self.closed = False
+        self.cap = None
+        if not _ensure_cv2():
+            return
+        try:
+            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        except Exception:
+            return
+        if cap.isOpened():
+            # MJPG is compressed: fewer bytes over USB and frames arrive whole.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            if fps:
+                cap.set(cv2.CAP_PROP_FPS, float(fps))
+        self.cap = cap
+
+    def is_open(self):
+        return self.cap is not None and self.cap.isOpened()
+
+    def read(self):
+        if self.closed or not self.is_open():
+            return False, None
+        if self.max_frames is not None and self.frame_count >= int(self.max_frames):
+            return False, None
+        try:
+            ok, fr = self.cap.read()
+        except Exception:
+            return False, None
+        if not ok or fr is None:
+            return False, None
+        self.frame_count += 1
+        return True, fr
+
+    def close(self, read_err=False):
+        self.closed = True
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
+        return ""
+
+
 class _FfmpegV4L2Stream:
-    """Reliable BGR24 V4L2 frame stream via ffmpeg (avoids OpenCV 3.2 UVC probe errors)."""
+    """BGR24 V4L2 frame stream via ffmpeg (fallback when OpenCV is unavailable)."""
 
     def __init__(self, device, width=640, height=480, fps=None, max_frames=None):
         self.device = device
@@ -706,7 +810,9 @@ class _FfmpegV4L2Stream:
         self.closed = False
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-f", "v4l2", "-input_format", "yuyv422",
+            # MJPG (compressed) is far more reliable than raw YUYV: whole frames even over
+            # USB/IP passthrough or marginal USB cables, and much lower USB bandwidth.
+            "-f", "v4l2", "-input_format", "mjpeg",
             "-video_size", f"{self.width}x{self.height}",
             "-i", device,
         ]
@@ -781,10 +887,16 @@ class _FfmpegV4L2Stream:
 
 
 def _open_security_stream(device, width=640, height=480, fps=None, max_frames=None, retries=2):
-    """Open V4L2 camera stream via ffmpeg with retry for USB webcam wake glitches."""
+    """Open a V4L2 camera stream (OpenCV/MJPG preferred, ffmpeg fallback) with retry."""
     last_err = "no frames received"
     for attempt in range(max(1, retries)):
-        stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
+        stream = None
+        if _ensure_cv2():
+            stream = _Cv2V4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
+        if stream is None or not stream.is_open():
+            if stream is not None:
+                stream.close()
+            stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
         ok, first_fr = stream.read()
         if ok and first_fr is not None:
             return stream, first_fr, None

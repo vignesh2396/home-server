@@ -808,6 +808,12 @@ class TestFullStackV19(unittest.TestCase):
             self.assertEqual(cam["index"], 0)
             self.assertEqual(os.path.realpath(cam["path"]), os.path.realpath(str(dev / "video0")))
 
+            # Capture helpers: resolution parsing (OpenCV-first capture path)
+            self.assertEqual(self.bot._parse_resolution("1024x768"), (1024, 768))
+            self.assertEqual(self.bot._parse_resolution(" 640 x 480 "), (640, 480))
+            self.assertEqual(self.bot._parse_resolution(""), (1280, 720))
+            self.assertEqual(self.bot._parse_resolution("bogus"), (1280, 720))
+
             # Case 6: /dev/v4l/by-id symlink layout (persistent names, metadata index1 ignored)
             (dev / "video2").unlink()
             by_id.mkdir(parents=True)
