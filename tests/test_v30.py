@@ -606,6 +606,77 @@ class TestFullStackV19(unittest.TestCase):
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
+    def test_dynamic_webcam_detection_priority_and_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            dev = Path(td) / "dev"
+            sysv = Path(td) / "sys" / "video4linux"
+            by_id = dev / "v4l" / "by-id"
+            dev.mkdir()
+            sysv.mkdir(parents=True)
+
+            def add_sysfs(idx, name, index="0"):
+                d = sysv / f"video{idx}"
+                d.mkdir()
+                (d / "name").write_text(name, encoding="utf-8")
+                (d / "index").write_text(index, encoding="utf-8")
+                return d
+
+            # Case 1: nothing connected -> clear warning, no crash
+            cam, err = self.bot.detect_webcam("", by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertIsNone(cam)
+            self.assertIn("No webcam detected", err)
+
+            # Case 2: built-in only -> built-in selected
+            (dev / "video0").write_text("", encoding="utf-8")
+            add_sysfs(0, "Lenovo EasyCamera")
+            cam, err = self.bot.detect_webcam("", by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertIsNone(err)
+            self.assertEqual(cam["kind"], "builtin")
+            self.assertEqual(cam["index"], 0)
+            self.assertIn("EasyCamera", cam["name"])
+
+            # Case 3: external Logitech + built-in + metadata node -> external wins, metadata skipped
+            (dev / "video2").write_text("", encoding="utf-8")
+            add_sysfs(2, "HD Pro Webcam C920")
+            (dev / "video3").write_text("", encoding="utf-8")
+            add_sysfs(3, "UVC metadata", index="1")
+            cams = self.bot.list_v4l_cameras(by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertEqual([c["index"] for c in cams], [2, 0])
+            self.assertEqual(cams[0]["kind"], "external")
+            self.assertEqual(cams[1]["kind"], "builtin")
+            cam, err = self.bot.detect_webcam("", by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertIsNone(err)
+            self.assertEqual(cam["index"], 2)
+            self.assertEqual(cam["kind"], "external")
+
+            # Case 4: external unplugged -> automatic fallback to built-in
+            (dev / "video2").unlink()
+            (dev / "video3").unlink()
+            cam, err = self.bot.detect_webcam("", by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertIsNone(err)
+            self.assertEqual(cam["index"], 0)
+            self.assertEqual(cam["kind"], "builtin")
+
+            # Case 5: explicit config override wins when the device exists
+            (dev / "video2").write_text("", encoding="utf-8")
+            cam, err = self.bot.detect_webcam(
+                str(dev / "video0"), by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev)
+            )
+            self.assertIsNone(err)
+            self.assertEqual(cam["index"], 0)
+            self.assertEqual(os.path.realpath(cam["path"]), os.path.realpath(str(dev / "video0")))
+
+            # Case 6: /dev/v4l/by-id symlink layout (persistent names, metadata index1 ignored)
+            (dev / "video2").unlink()
+            by_id.mkdir(parents=True)
+            (by_id / "usb-Image_Processor_Lenovo_EasyCamera-video-index0").mkdir()
+            (by_id / "usb-Image_Processor_Lenovo_EasyCamera-video-index1").mkdir()
+            cam, err = self.bot.detect_webcam("", by_id_dir=str(by_id), sys_dir=str(sysv), dev_dir=str(dev))
+            self.assertIsNone(err)
+            self.assertEqual(cam["index"], 0)
+            self.assertEqual(cam["kind"], "builtin")
+            self.assertTrue(cam["by_id"].endswith("-video-index0"))
+
     def test_telegram_security_schedule_and_auth_helpers(self):
         sched = self.bot.parse_security_schedule("23:00-06:00")
         self.assertTrue(self.bot.is_in_schedule(23 * 60 + 30, *sched))

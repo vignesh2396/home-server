@@ -119,11 +119,11 @@ BOT_COMMANDS = [
     {"command": "night", "description": "Toggle minimal Night Clock screen (on/off)"},
     {"command": "health", "description": "Server 0-100 health score & warnings"},
     {"command": "ai", "description": "Ask Gemini AI (or just send plain text)"},
-    {"command": "security_on", "description": "Arm USB webcam motion & person security"},
-    {"command": "security_off", "description": "Disarm USB webcam security monitoring"},
+    {"command": "security_on", "description": "Arm webcam motion & person security (auto-detected camera)"},
+    {"command": "security_off", "description": "Disarm webcam security monitoring"},
     {"command": "security_status", "description": "Check security camera status & recent log"},
-    {"command": "snapshot", "description": "Instant photo from security USB webcam"},
-    {"command": "snap", "description": "Take a live photo from built-in camera"},
+    {"command": "snapshot", "description": "Instant photo from auto-detected webcam (security overlay)"},
+    {"command": "snap", "description": "Take a live photo from auto-detected webcam"},
     {"command": "flights", "description": "Live planes within 10 km of Chennai"},
     {"command": "recap", "description": "Today's 10 km Chennai flight recap"},
     {"command": "sky", "description": "Local sky, ISS overhead & ISRO Sriharikota"},
@@ -433,8 +433,30 @@ def send_video(token, chat_id, mp4_bytes, caption="", duration=8, width=640, hei
     )
 
 
-DEFAULT_SNAP_DEVICE = "/dev/v4l/by-id/usb-Image_Processor_Lenovo_EasyCamera-video-index0"
-DEFAULT_SECURITY_DEVICE = "/dev/v4l/by-id/usb-Generic_HD_camera-video-index0"
+# Optional explicit webcam overrides (blank = auto-detect).
+# Auto-detection order: external USB webcam first, built-in laptop camera as fallback.
+DEFAULT_SNAP_DEVICE = ""
+DEFAULT_SECURITY_DEVICE = ""
+V4L_BY_ID_DIR = "/dev/v4l/by-id"
+V4L_SYSFS_DIR = "/sys/class/video4linux"
+NO_CAMERA_MSG = (
+    "No webcam detected. Connect an external USB webcam (preferred) "
+    "or enable the built-in camera, then try again."
+)
+# Built-in laptop camera name hints (checked before USB classification because
+# many laptop cameras are wired internally on the USB bus).
+BUILTIN_CAMERA_KEYWORDS = (
+    "easycamera", "easy camera", "integrated", "built-in", "builtin", "internal",
+    "laptop", "user facing", "facetime", "truevision", "bisoncam", "front camera",
+    "ir camera",
+)
+# Known external USB webcam brands / model families (highest priority).
+EXTERNAL_CAMERA_BRANDS = (
+    "logitech", "c920", "c922", "c925", "c930", "c270", "c310", "c505", "c525",
+    "brio", "streamcam", "razer", "kiyo", "obsbot", "elgato", "facecam", "insta360",
+    "creative", "lifecam", "anker", "aukey", "nexigo", "depstech", "spedal",
+    "d-link", "trust", "usb camera", "usb webcam",
+)
 SECURITY_STATE_PATH = "/var/lib/vickyhome-tgbot/security_state.json"
 SECURITY_LOG_PATH = "/var/lib/vickyhome-tgbot/security_events.log"
 SECURITY_WORK_DIR = "/var/lib/vickyhome-tgbot"
@@ -442,26 +464,177 @@ SECURITY_STATE_LOCK = threading.Lock()
 SNAP_LOCK = threading.Lock()
 
 
-def resolve_v4l_device(preferred_path, fallback_path="/dev/video0"):
-    """Resolve persistent /dev/v4l/by-id path or fallback node to (realpath, v4l_index)."""
-    for candidate in (preferred_path, fallback_path):
-        if candidate and os.path.exists(candidate):
-            real = os.path.realpath(candidate)
-            base = os.path.basename(real)
-            idx = None
-            if base.startswith("video") and base[5:].isdigit():
-                idx = int(base[5:])
-            return real, idx
+def _read_text_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _usb_identity(sysbase):
+    """Best-effort USB manufacturer/product for a sysfs video node."""
+    dev = os.path.join(sysbase, "device")
+    if not os.path.exists(dev):
+        return ""
+    cur = os.path.realpath(dev)
+    for _ in range(4):
+        vendor = _read_text_file(os.path.join(cur, "manufacturer"))
+        product = _read_text_file(os.path.join(cur, "product"))
+        if vendor or product or os.path.exists(os.path.join(cur, "idVendor")):
+            parts = []
+            if vendor and (not product or vendor.lower() not in product.lower()):
+                parts.append(vendor)
+            if product:
+                parts.append(product)
+            if parts:
+                return " ".join(parts)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return ""
+
+
+def _pretty_camera_name(by_id_name):
+    name = re.sub(r"-video-index\d+$", "", by_id_name or "")
+    if name.startswith("usb-"):
+        name = name[4:]
+    return name.replace("_", " ").strip()
+
+
+def _classify_camera(text, by_id_name="", sys_real=""):
+    """Return (kind, rank): external rank 0 (known brand) / 1 (USB), built-in rank 2."""
+    t = (text or "").lower()
+    if any(k in t for k in BUILTIN_CAMERA_KEYWORDS):
+        return "builtin", 2
+    if any(k in t for k in EXTERNAL_CAMERA_BRANDS):
+        return "external", 0
+    sys_l = (sys_real or "").replace("\\", "/").lower()
+    if (by_id_name or "").lower().startswith("usb-") or "/usb" in sys_l:
+        return "external", 1
+    return "builtin", 2
+
+
+def list_v4l_cameras(by_id_dir=V4L_BY_ID_DIR, sys_dir=V4L_SYSFS_DIR, dev_dir="/dev"):
+    """Enumerate V4L2 capture devices, external USB webcams ranked before built-in cameras."""
+    candidates = []
+    by_id_names = []
+    if by_id_dir and os.path.isdir(by_id_dir):
+        try:
+            by_id_names = sorted(os.listdir(by_id_dir))
+        except Exception:
+            by_id_names = []
+    for entry in by_id_names:
+        m = re.search(r"-video-index(\d+)$", entry)
+        if not m or m.group(1) != "0":
+            continue  # index1+ are usually UVC metadata nodes
+        full = os.path.join(by_id_dir, entry)
+        real = os.path.realpath(full)
+        if not os.path.exists(real):
+            continue
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else int(m.group(1))
+        candidates.append((full, entry, real, idx))
+
+    if not candidates and dev_dir and os.path.isdir(dev_dir):
+        try:
+            video_nodes = sorted(
+                (n for n in os.listdir(dev_dir) if re.fullmatch(r"video\d+", n)),
+                key=lambda n: int(n[5:]),
+            )
+        except Exception:
+            video_nodes = []
+        for node in video_nodes:
+            real = os.path.join(dev_dir, node)
+            idx = int(node[5:])
+            sysbase = os.path.join(sys_dir, f"video{idx}")
+            sys_index = _read_text_file(os.path.join(sysbase, "index"))
+            if sys_index and sys_index != "0":
+                continue  # skip metadata nodes when sysfs tells us
+            candidates.append((None, None, real, idx))
+
+    cameras = []
+    seen = set()
+    for by_id_path, by_id_name, real, idx in candidates:
+        if real in seen:
+            continue
+        seen.add(real)
+        sysbase = os.path.join(sys_dir, f"video{idx}")
+        sys_name = _read_text_file(os.path.join(sysbase, "name"))
+        usb_id = _usb_identity(sysbase)
+        dev_link = os.path.join(sysbase, "device")
+        sys_real = os.path.realpath(dev_link) if os.path.exists(dev_link) else ""
+        derived = _pretty_camera_name(by_id_name or os.path.basename(real))
+        name = sys_name or usb_id or derived or os.path.basename(real)
+        kind, rank = _classify_camera(
+            " ".join(x for x in (by_id_name or "", sys_name, usb_id, derived) if x),
+            by_id_name or "",
+            sys_real,
+        )
+        cameras.append({
+            "path": real,
+            "by_id": by_id_path,
+            "name": name,
+            "kind": kind,
+            "rank": rank,
+            "index": idx,
+        })
+    cameras.sort(key=lambda c: (c["rank"], (c["name"] or "").lower(), c["path"]))
+    return cameras
+
+
+def detect_webcam(configured_device="", by_id_dir=V4L_BY_ID_DIR, sys_dir=V4L_SYSFS_DIR, dev_dir="/dev"):
+    """Pick a webcam: explicit config override if present, else external USB -> built-in.
+
+    Returns (camera_dict | None, error_message | None).
+    """
+    cameras = list_v4l_cameras(by_id_dir=by_id_dir, sys_dir=sys_dir, dev_dir=dev_dir)
+    pref = (configured_device or "").strip()
+    if pref and os.path.exists(pref):
+        real = os.path.realpath(pref)
+        for cam in cameras:
+            if cam["path"] == real or cam["by_id"] == pref:
+                return cam, None
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else None
+        sys_name = ""
+        if idx is not None:
+            sys_name = _read_text_file(os.path.join(sys_dir, f"video{idx}", "name"))
+        kind, _ = _classify_camera(pref + " " + sys_name, os.path.basename(pref), pref.replace("\\", "/"))
+        return {
+            "path": real,
+            "by_id": pref,
+            "name": sys_name or _pretty_camera_name(os.path.basename(pref)) or os.path.basename(real),
+            "kind": kind,
+            "rank": -1,
+            "index": idx,
+        }, None
+    if cameras:
+        return cameras[0], None
+    return None, NO_CAMERA_MSG
+
+
+def resolve_v4l_device(preferred_path="", fallback_path=None):
+    """Resolve explicit or auto-detected webcam to (realpath, v4l_index)."""
+    cam, _ = detect_webcam(preferred_path or "")
+    if cam:
+        return cam["path"], cam["index"]
+    if fallback_path and os.path.exists(fallback_path):
+        real = os.path.realpath(fallback_path)
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else None
+        return real, idx
     return None, None
 
 
-def capture_snapshot(device=None, fallback_device="/dev/video2", resolution="1024x768", skip_frames=10):
+def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
     if not SNAP_LOCK.acquire(blocking=False):
         return None, "Camera is already busy capturing a photo. Try again in a few seconds."
     try:
-        resolved, _ = resolve_v4l_device(device or DEFAULT_SNAP_DEVICE, fallback_device)
+        resolved, _ = resolve_v4l_device(device or "", fallback_device)
         if not resolved:
-            return None, f"Camera device {device or DEFAULT_SNAP_DEVICE} is not connected."
+            return None, NO_CAMERA_MSG
         with tempfile.TemporaryDirectory(prefix="vickysnap_") as tmpdir:
             out_path = os.path.join(tmpdir, "snap.jpg")
             res = subprocess.run(
@@ -777,10 +950,11 @@ class SecurityMonitor:
     def arm(self, cfg, token, chat_id):
         if not _ensure_cv2():
             return False, "OpenCV (cv2) is not available on this server."
-        pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-        resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-        if not resolved:
-            return False, f"Security webcam ({pref}) is not connected."
+        pref = cfg.get("SECURITY_DEVICE", "")
+        cam, cam_err = detect_webcam(pref)
+        if not cam:
+            return False, cam_err or NO_CAMERA_MSG
+        resolved = cam["path"]
 
         with self._lock:
             if self._armed and self._thread and self._thread.is_alive():
@@ -815,7 +989,7 @@ class SecurityMonitor:
         _set_security_armed_flag(True)
         return True, (
             "Security Mode ENABLED\n\n"
-            f"- Camera: USB HD Webcam ({resolved}, 640x480)\n"
+            f"- Camera: {cam['name']} ({resolved}, 640x480)\n"
             "- Detection: OpenCV Motion + HOG Person\n"
             f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip\n"
             f"- Cooldown: {self._cooldown_sec}s between alerts\n"
@@ -858,8 +1032,8 @@ class SecurityMonitor:
 
     def capture_instant_snapshot(self, cfg):
         if cv2 is None or np is None:
-            pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-            return capture_snapshot(device=pref, fallback_device="/dev/video0", resolution="640x480", skip_frames=8)
+            pref = cfg.get("SECURITY_DEVICE", "")
+            return capture_snapshot(device=pref, resolution="640x480", skip_frames=8)
 
         if self.is_armed():
             deadline = time.time() + 1.5
@@ -879,10 +1053,11 @@ class SecurityMonitor:
             return None, "Security camera is busy right now. Try again in a few seconds."
         stream = None
         try:
-            pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-            resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-            if not resolved:
-                return None, f"Security webcam ({pref}) is not connected."
+            pref = cfg.get("SECURITY_DEVICE", "")
+            cam, cam_err = detect_webcam(pref)
+            if not cam:
+                return None, cam_err or NO_CAMERA_MSG
+            resolved = cam["path"]
             stream, fr, err = _open_security_stream(resolved, width=640, height=480, fps=None, max_frames=8, retries=2)
             if stream is None or fr is None:
                 return None, f"Could not open security webcam ({resolved}: {err})."
@@ -907,19 +1082,33 @@ class SecurityMonitor:
             self._cam_lock.release()
 
     def status_text(self, cfg):
-        pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-        resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-        dev_str = resolved or f"DISCONNECTED ({pref})"
+        sec_cam, sec_err = detect_webcam(cfg.get("SECURITY_DEVICE", ""))
+        snap_cam, _ = detect_webcam(cfg.get("SNAP_DEVICE", ""))
         armed = self.is_armed()
         with SECURITY_STATE_LOCK:
             st = _atomic_json_read(SECURITY_STATE_PATH, {})
+        if sec_cam:
+            sec_line = f"Security Cam: {sec_cam['name']} [{'external' if sec_cam['kind'] == 'external' else 'built-in'}] ({sec_cam['path']})"
+        else:
+            sec_line = f"Security Cam: NOT DETECTED - {sec_err or NO_CAMERA_MSG}"
+        if snap_cam:
+            snap_line = f"Photo Cam (/snap): {snap_cam['name']} [{'external' if snap_cam['kind'] == 'external' else 'built-in'}] ({snap_cam['path']})"
+        else:
+            snap_line = "Photo Cam (/snap): NOT DETECTED"
         lines = [
             "vickyhome Security Camera Status",
             "",
             f"Mode: {'ARMED (Monitoring Active)' if armed else 'INACTIVE (Default Standby)'}",
-            f"Security Cam: External USB HD Camera ({dev_str})",
-            "Photo Cam (/snap): Built-in Lenovo EasyCamera",
+            sec_line,
+            snap_line,
         ]
+        detected = list_v4l_cameras()
+        if detected:
+            lines.append(
+                "Detected Cameras: " + "; ".join(
+                    f"{c['name']} [{'external' if c['kind'] == 'external' else 'built-in'}]" for c in detected
+                )
+            )
         if armed:
             up_s = max(0, int(time.time() - self._started_at))
             up_txt = f"{up_s // 3600}h {(up_s % 3600) // 60}m" if up_s >= 3600 else f"{up_s // 60}m {up_s % 60}s"
@@ -1178,14 +1367,14 @@ def cmd_help(_cfg):
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
         "/night <on|off|toggle> - Minimal Night Clock screen\n"
         "/cinema [play|pause|stop|back|fwd|boost|sleep 30|surprise|on|off] - Projector Cinema (:8096) remote\n\n"
-        "Security Camera (External USB HD Webcam):\n"
+        "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
-        "/security_status - Check armed status, cooldown & event log\n"
-        "/snapshot - Capture instant photo from security webcam\n\n"
+        "/security_status - Check armed status, cameras & event log\n"
+        "/snapshot - Capture instant security photo from auto-detected webcam\n\n"
         "System, Sky & Photos:\n"
         "/health - Unified 0-100 server health score & active warnings\n"
-        "/snap - Capture live photo from built-in camera\n"
+        "/snap - Capture live photo from auto-detected webcam\n"
         "/ai <question> - Ask Gemini AI (or send plain text)\n"
         "/clear - Clear short-term AI chat memory\n"
         "/flights - Live planes within 10 km of Chennai\n"
@@ -3102,21 +3291,27 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_security_status(cfg)
     elif head == "/snapshot":
         stamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
+        sec_cam, _ = detect_webcam(cfg.get("SECURITY_DEVICE", ""))
+        cam_label = f" - {sec_cam['name']}" if sec_cam else ""
         _reply_with_photo(
             token,
             owner_chat_id,
             lambda: SECURITY_MONITOR.capture_instant_snapshot(cfg),
-            f"vickyhome Security Webcam Snapshot ({stamp})",
+            f"vickyhome Security Webcam Snapshot{cam_label} ({stamp})",
         )
         return
     elif head in ("/snap", "/cam", "/photo"):
-        dev = cfg.get("SNAP_DEVICE", DEFAULT_SNAP_DEVICE)
+        dev = cfg.get("SNAP_DEVICE", "")
+        cam, cam_err = detect_webcam(dev)
+        if not cam:
+            send_message(token, owner_chat_id, cam_err or NO_CAMERA_MSG)
+            return
         stamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
         _reply_with_photo(
             token,
             owner_chat_id,
             lambda: capture_snapshot(device=dev),
-            f"vickyhome Built-in Camera Snapshot ({stamp})",
+            f"vickyhome Snapshot: {cam['name']} ({stamp})",
         )
         return
     elif head == "/clear":
