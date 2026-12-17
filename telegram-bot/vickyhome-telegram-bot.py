@@ -657,41 +657,78 @@ def _parse_resolution(spec, default=(1280, 720)):
     return max(160, int(m.group(1))), max(120, int(m.group(2)))
 
 
+# Corrupted (truncated/garbled) USB frames decode into images whose rows repeat
+# almost exactly. Fraction of rows identical to the previous row above this is bad.
+BAD_FRAME_FLAT_RATIO = 0.4
+# Largest first; used to renegotiate when the USB link cannot carry big frames
+# (e.g. USB/IP passthrough in WSL truncates >= 640x480 isochronous transfers).
+CAPTURE_FALLBACK_SIZES = ((1280, 720), (640, 480), (320, 240), (160, 120))
+
+
+def _frame_flat_ratio(frame):
+    """Fraction of rows identical to the previous row (high = corrupt frame). 0 if undecidable."""
+    if cv2 is None or np is None or frame is None:
+        return 0.0
+    try:
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.int16)
+        if g.shape[0] < 2:
+            return 0.0
+        flat = float((np.abs(np.diff(g, axis=0)).mean(axis=1) < 1.0).mean())
+        # A genuinely dark/featureless frame is not corruption: nothing to lose by using it.
+        if flat >= BAD_FRAME_FLAT_RATIO and float(g.std()) < 6.0:
+            return 0.0
+        return flat
+    except Exception:
+        return 0.0
+
+
 def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
     """Grab a JPEG from a V4L2 device via OpenCV/MJPG (robust against partial USB frames).
 
-    Returns (jpeg_bytes | None, error | None).
+    Tries the requested size first, then progressively smaller ones when the USB
+    link corrupts big frames. Returns (jpeg_bytes | None, error | None).
     """
     if not _ensure_cv2():
         return None, "OpenCV not available"
-    cap = None
-    try:
-        cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
-        if not cap.isOpened():
-            return None, f"cannot open {device_path}"
-        # MJPG is compressed: fewer bytes over USB and frames arrive whole.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(width))
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(height))
-        frame = None
-        for _ in range(max(1, int(skip_frames))):
-            ok, fr = cap.read()
-            if ok and fr is not None:
-                frame = fr
-        if frame is None:
-            return None, "no frames received"
-        ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok_enc:
-            return None, "JPEG encode failed"
-        return buf.tobytes(), None
-    except Exception as e:
-        return None, f"OpenCV capture error ({e})"
-    finally:
-        if cap is not None:
-            try:
-                cap.release()
-            except Exception:
-                pass
+    sizes = [(int(width), int(height))]
+    for sw, sh in CAPTURE_FALLBACK_SIZES:
+        if sw <= width and sh <= height and (sw, sh) != (width, height):
+            sizes.append((sw, sh))
+    last_err = "no frames received"
+    for cap_w, cap_h in sizes:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                return None, f"cannot open {device_path}"
+            # MJPG is compressed: fewer bytes over USB and frames arrive whole.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
+            best, best_score = None, 1.0
+            for _ in range(max(3, int(skip_frames))):
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    continue
+                sc = _frame_flat_ratio(fr)
+                if sc < best_score:
+                    best_score, best = sc, fr
+                if sc < 0.05:
+                    break
+            if best is not None and best_score < BAD_FRAME_FLAT_RATIO:
+                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                if ok_enc:
+                    return buf.tobytes(), None
+            last_err = f"corrupt frames at {cap_w}x{cap_h} (flat ratio {best_score:.2f})"
+        except Exception as e:
+            last_err = f"OpenCV capture error ({e})"
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+    return None, last_err
 
 
 def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
@@ -746,12 +783,17 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
 
 
 class _Cv2V4L2Stream:
-    """V4L2 BGR frame stream via OpenCV/MJPG (whole frames even on flaky USB links)."""
+    """V4L2 BGR frame stream via OpenCV/MJPG (whole frames even on flaky USB links).
 
-    def __init__(self, device, width=640, height=480, fps=None, max_frames=None):
+    Captures at ``capture_size`` (defaults to the requested size) and upscales to
+    ``width`` x ``height`` so the rest of the pipeline always sees one resolution.
+    """
+
+    def __init__(self, device, width=640, height=480, fps=None, max_frames=None, capture_size=None):
         self.device = device
         self.width = int(width)
         self.height = int(height)
+        self.capture_w, self.capture_h = capture_size or (self.width, self.height)
         self.max_frames = max_frames
         self.frame_count = 0
         self.closed = False
@@ -765,8 +807,8 @@ class _Cv2V4L2Stream:
         if cap.isOpened():
             # MJPG is compressed: fewer bytes over USB and frames arrive whole.
             cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_h)
             if fps:
                 cap.set(cv2.CAP_PROP_FPS, float(fps))
         self.cap = cap
@@ -779,14 +821,20 @@ class _Cv2V4L2Stream:
             return False, None
         if self.max_frames is not None and self.frame_count >= int(self.max_frames):
             return False, None
-        try:
-            ok, fr = self.cap.read()
-        except Exception:
-            return False, None
-        if not ok or fr is None:
-            return False, None
-        self.frame_count += 1
-        return True, fr
+        for _ in range(4):
+            try:
+                ok, fr = self.cap.read()
+            except Exception:
+                return False, None
+            if not ok or fr is None:
+                return False, None
+            if _frame_flat_ratio(fr) >= BAD_FRAME_FLAT_RATIO:
+                continue  # truncated/garbled frame: drop it and grab the next
+            self.frame_count += 1
+            if fr.shape[1] != self.width or fr.shape[0] != self.height:
+                fr = cv2.resize(fr, (self.width, self.height))
+            return True, fr
+        return False, None
 
     def close(self, read_err=False):
         self.closed = True
@@ -887,22 +935,36 @@ class _FfmpegV4L2Stream:
 
 
 def _open_security_stream(device, width=640, height=480, fps=None, max_frames=None, retries=2):
-    """Open a V4L2 camera stream (OpenCV/MJPG preferred, ffmpeg fallback) with retry."""
+    """Open a V4L2 camera stream (OpenCV/MJPG preferred, ffmpeg fallback) with retry.
+
+    Probes smaller capture sizes and upscales when the USB link corrupts big
+    frames (e.g. USB/IP passthrough); downstream code always sees width x height.
+    """
     last_err = "no frames received"
+    sizes = [(int(width), int(height))]
+    for sw, sh in CAPTURE_FALLBACK_SIZES:
+        if sw < width and sh < height:
+            sizes.append((sw, sh))
     for attempt in range(max(1, retries)):
-        stream = None
-        if _ensure_cv2():
-            stream = _Cv2V4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
-        if stream is None or not stream.is_open():
-            if stream is not None:
-                stream.close()
-            stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
-        ok, first_fr = stream.read()
-        if ok and first_fr is not None:
-            return stream, first_fr, None
-        err = stream.close(read_err=True)
-        if err:
-            last_err = err
+        for cap_w, cap_h in sizes:
+            stream = None
+            if _ensure_cv2():
+                stream = _Cv2V4L2Stream(
+                    device, width=width, height=height, fps=fps, max_frames=max_frames,
+                    capture_size=(cap_w, cap_h),
+                )
+            if stream is None or not stream.is_open():
+                if stream is not None:
+                    stream.close()
+                if (cap_w, cap_h) != (int(width), int(height)):
+                    continue  # ffmpeg fallback only at the requested size
+                stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
+            ok, first_fr = stream.read()
+            if ok and first_fr is not None:
+                return stream, first_fr, None
+            err = stream.close(read_err=True)
+            if err:
+                last_err = err
         if attempt + 1 < retries:
             time.sleep(0.45)
     return None, None, last_err
