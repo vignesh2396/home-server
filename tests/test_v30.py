@@ -1224,6 +1224,9 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(repos[0]["desc"], "A cool & fast tool")
         # Duplicates collapse
         self.assertEqual(len(bot._trending_from_items(items + items)), 1)
+        # Adult-content repos are filtered out of the digest
+        nsfw = [{"title": "x/hentai-client", "link": "https://github.com/x/hentai-client", "summary": "adult content"}]
+        self.assertEqual(bot._trending_from_items(nsfw), [])
 
         msg = bot.format_trending_digest(
             [{"name": "o/r", "url": "https://github.com/o/r", "desc": "d", "stars": 1234}],

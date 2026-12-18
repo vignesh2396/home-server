@@ -3672,6 +3672,13 @@ GITHUB_TRENDING_FEEDS = [
     "https://mshibanami.github.io/GitHubTrendingRSS/weekly/all.xml",
     "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml",
 ]
+# Keep the digest family-friendly: skip repos whose name/description look adult.
+_TRENDING_BLOCK_WORDS = ("hentai", "nsfw", "porn", "adult content", "xxx", "onlyfans", "sex")
+
+
+def _trending_blocked(text):
+    low = (text or "").lower()
+    return any(w in low for w in _TRENDING_BLOCK_WORDS)
 
 
 def _trending_from_items(items, limit=8):
@@ -3681,6 +3688,8 @@ def _trending_from_items(items, limit=8):
         name = (it.get("title") or "").strip()
         url = (it.get("link") or "").strip()
         if not name or not url.startswith("http"):
+            continue
+        if _trending_blocked(name + " " + (it.get("summary") or "")):
             continue
         key = name.lower()
         if key in seen:
@@ -3716,6 +3725,7 @@ def fetch_trending_repos(limit=8):
                 "stars": it.get("stargazers_count", 0),
             }
             for it in items
+            if not _trending_blocked((it.get("full_name") or "") + " " + (it.get("description") or ""))
         ]
         return (repos, None) if repos else ([], "empty trending list")
     except Exception as e:
