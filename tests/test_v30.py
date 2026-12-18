@@ -361,6 +361,49 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(self.dash.fetch_online_photo.__module__, "vickyhome_media")
         self.assertEqual(self.dash.parse_news_feed.__module__, "vickyhome_media")
 
+    def test_festival_calendar_merge(self):
+        today = datetime.date(2026, 12, 20)
+        fests = self.dash.get_upcoming_festivals(today=today)
+        titles = [f["title"] for f in fests]
+        self.assertIn("Christmas", titles)        # 25 Dec
+        self.assertIn("New Year", titles)         # 1 Jan (next year, MM-DD repeat)
+        self.assertIn("Pongal", titles)           # 14 Jan
+        ch = next(f for f in fests if f["title"] == "Christmas")
+        self.assertEqual((ch["days_left"], ch["kind"]), (5, "festival"))
+        self.assertEqual(fests, sorted(fests, key=lambda x: (x["days_left"], x["title"].lower())))
+
+        # Dedup: a personal event with the same name as a festival appears once
+        personal = [{"title": "Pongal", "date": "2027-01-14", "days_left": 25, "badge": "in 25d"}]
+        merged = self.dash.merge_upcoming_items(personal, fests)
+        self.assertEqual(sum(1 for m in merged if m["title"].lower() == "pongal"), 1)
+        self.assertEqual(merged, sorted(merged, key=lambda x: (x["days_left"], x["title"].lower())))
+        self.assertTrue(all("badge" in m and "kind" in m for m in merged))
+
+        # Personal entries are classified as reminders or events
+        merged2 = self.dash.merge_upcoming_items(
+            [{"title": "Pay electricity bill", "date": "2027-01-05", "days_left": 16, "badge": "in 16d"}], []
+        )
+        self.assertEqual(merged2[0]["kind"], "reminder")
+        merged3 = self.dash.merge_upcoming_items(
+            [{"title": "Movie night", "date": "2027-01-06", "days_left": 17, "badge": "in 17d"}], []
+        )
+        self.assertEqual(merged3[0]["kind"], "event")
+
+    def test_flight_radius_api(self):
+        try:
+            _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 25})
+            self.assertIn("25 km", json.loads(r_b.decode("utf-8"))["status"])
+            _, _, st_b = self._req("/api/flights")
+            self.assertEqual(json.loads(st_b.decode("utf-8"))["radius_km"], 25)
+
+            _, _, r_b = self._req("/api/flights/radius", method="POST", body={"step": -1})
+            self.assertIn("10 km", json.loads(r_b.decode("utf-8"))["status"])
+
+            _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 500})
+            self.assertIn("error", json.loads(r_b.decode("utf-8")))
+        finally:
+            self.dash.apply_flight_radius(10)
+
     def test_news_ticker_parsing_with_fixture(self):
         now_rfc = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         rss = (
@@ -451,6 +494,11 @@ class TestFullStackV19(unittest.TestCase):
             self.assertNotIn(archived, html_s)
         self.assertIn("setRotationPaused(false)", html_s)
         self.assertIn("setRotationPaused(true)", html_s)
+        # Slide switcher only lists enabled slides (Money disabled, Photos archived)
+        self.assertIn("1. Main", html_s)
+        self.assertIn("Sky Dome", html_s)
+        self.assertNotIn('id="pg3"', html_s)
+        self.assertNotIn('id="pg6"', html_s)
 
         _, _, r_pause = self._req("/api/rotate/set", method="POST", body={"paused": True})
         self.assertIn("paused", json.loads(r_pause.decode("utf-8"))["status"].lower())
@@ -482,7 +530,7 @@ class TestFullStackV19(unittest.TestCase):
         st = json.loads(st_b.decode("utf-8"))
         self.assertEqual((st["active_page"], st["active_page_name"]), (2, "System"))
 
-        # Next from the last lean slide wraps to Main, never to archived Server Photos
+        # Next from the last enabled slide wraps to Main, never to a disabled slide
         self._req("/api/page", method="POST", body={"page": 5})
         _, _, step_b = self._req("/api/page/step", method="POST", body={"delta": 1})
         self.assertIn("Switched to slide 1", json.loads(step_b.decode("utf-8"))["status"])
@@ -490,10 +538,17 @@ class TestFullStackV19(unittest.TestCase):
         st = json.loads(st_b.decode("utf-8"))
         self.assertEqual((st["active_page"], st["active_page_name"]), (0, "Main"))
 
-        # Out-of-range archived photo slide clamps to the 6th lean slide
-        _, _, clamp_b = self._req("/api/page", method="POST", body={"page": 6})
-        self.assertIn("Switched to slide 6", json.loads(clamp_b.decode("utf-8"))["status"])
+        # Disabled slides are rejected (Money is removed from the lean profile,
+        # Server Photos is archived) instead of being silently shown
+        for disabled in (3, 6):
+            _, _, dis_b = self._req("/api/page", method="POST", body={"page": disabled})
+            self.assertIn("disabled", json.loads(dis_b.decode("utf-8"))["error"])
         self._req("/api/page", method="POST", body={"page": 0})
+
+        # Enabled slide order respects pages_enabled
+        self.assertEqual(self.dash.enabled_page_indices(), [0, 1, 2, 4, 5])
+        self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": ["main", "sky"]}), [0, 4])
+        self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": []}), [0])
 
         # Night Clock reflects immediately so the Telegram panel text changes on first tap
         self._req("/api/night_sleep", method="POST", body={"enabled": False})

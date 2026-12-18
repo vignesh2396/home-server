@@ -8,6 +8,7 @@ Strictly BMP-compliant (U+0000 to U+FFFF) for Debian 32-bit Tcl/Tk.
 DASHBOARD_VERSION = "3.0"
 
 import os
+import re
 import sys
 import copy
 import hmac
@@ -121,7 +122,7 @@ DEFAULT_CONFIG = {
     "temperature_unit": "C",
     "theme": "auto",
     "weather_accent": True,
-    "pages_enabled": ["main", "weather", "system", "money", "sky", "flight"],
+    "pages_enabled": ["main", "weather", "system", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
     "night_mode": {
@@ -207,10 +208,20 @@ VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photo
 LEAN_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight")
 
 
+PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
+
+
+def enabled_page_indices(cfg=None):
+    """Sorted page indices enabled in pages_enabled (Main is always included)."""
+    pages = (cfg or CONFIG).get("pages_enabled", list(LEAN_PAGE_KEYS))
+    idxs = sorted({PAGE_KEY_MAP[k] for k in pages if k in PAGE_KEY_MAP})
+    if 0 not in idxs:
+        idxs = [0] + idxs
+    return idxs
+
+
 def enabled_slide_count():
-    """Number of navigable slides: 6 in the lean profile, 7 only if archived photos is enabled."""
-    enabled = CONFIG.get("pages_enabled", list(LEAN_PAGE_KEYS))
-    return 7 if "photos" in enabled else 6
+    return len(enabled_page_indices())
 
 
 def deep_merge_config(defaults, overrides):
@@ -484,6 +495,14 @@ def save_raw_events(events_list):
             return False
 
 
+def _countdown_label(days_left):
+    if days_left == 0:
+        return "TODAY"
+    if days_left == 1:
+        return "Tomorrow"
+    return f"in {days_left}d"
+
+
 def parse_upcoming_events(raw_events, today=None):
     if today is None:
         today = datetime.date.today()
@@ -493,22 +512,98 @@ def parse_upcoming_events(raw_events, today=None):
             ev_d = datetime.datetime.strptime(ev["date"], "%Y-%m-%d").date()
             delta = (ev_d - today).days
             if delta >= 0:
-                if delta == 0:
-                    countdown_str = "TODAY"
-                elif delta == 1:
-                    countdown_str = "Tomorrow"
-                else:
-                    countdown_str = f"in {delta} days"
                 parsed.append({
                     "title": safe_tcl(ev["title"]),
                     "date": ev["date"],
                     "days_left": delta,
-                    "badge": countdown_str
+                    "badge": _countdown_label(delta),
                 })
         except Exception:
             pass
     parsed.sort(key=lambda x: x["days_left"])
     return parsed
+
+
+# Built-in Indian / Tamil Nadu festival calendar for the unified Upcoming list.
+# "MM-DD" entries repeat every year (solar/fixed dates). Full "YYYY-MM-DD"
+# entries cover lunar festivals (Deepavali...) - extend the table as years are
+# published; unknown years simply show fewer festivals, personal events still work.
+FESTIVAL_CALENDAR = [
+    {"date": "01-01", "title": "New Year"},
+    {"date": "01-14", "title": "Pongal"},
+    {"date": "01-15", "title": "Thiruvalluvar Day"},
+    {"date": "01-16", "title": "Uzhavar Thirunal"},
+    {"date": "01-26", "title": "Republic Day"},
+    {"date": "04-14", "title": "Tamil New Year (Puthandu)"},
+    {"date": "08-15", "title": "Independence Day"},
+    {"date": "10-02", "title": "Gandhi Jayanti"},
+    {"date": "12-25", "title": "Christmas"},
+    # Lunar festivals (explicit dates, add new years as published)
+    {"date": "2026-11-08", "title": "Deepavali"},
+    {"date": "2027-10-29", "title": "Deepavali"},
+]
+
+# Unified upcoming list item kinds (icons/labels are BMP-safe for Tk).
+EVENT_KIND_META = {
+    "festival": {"tag": "FEST", "color": "#F59E0B"},
+    "event": {"tag": "EVENT", "color": "#38BDF8"},
+    "reminder": {"tag": "REMIND", "color": "#22C55E"},
+}
+_REMINDER_WORDS = ("remind", "pay", "bill", "renew", "birthday", "anniversary", "meeting", "call", "todo")
+
+
+def get_upcoming_festivals(today=None, horizon_days=365):
+    """Festival entries from FESTIVAL_CALENDAR within the horizon, chronological."""
+    today = today or datetime.date.today()
+    out = []
+    for item in FESTIVAL_CALENDAR:
+        try:
+            ds = str(item["date"])
+            if len(ds) == 5:  # MM-DD -> next occurrence (this year or next)
+                for yr in (today.year, today.year + 1):
+                    d = datetime.datetime.strptime(f"{yr}-{ds}", "%Y-%m-%d").date()
+                    delta = (d - today).days
+                    if 0 <= delta <= horizon_days:
+                        out.append({"title": item["title"], "date": d.isoformat(), "days_left": delta, "kind": "festival"})
+                        break
+            else:
+                d = datetime.datetime.strptime(ds, "%Y-%m-%d").date()
+                delta = (d - today).days
+                if 0 <= delta <= horizon_days:
+                    out.append({"title": item["title"], "date": d.isoformat(), "days_left": delta, "kind": "festival"})
+        except Exception:
+            continue
+    out.sort(key=lambda x: (x["days_left"], x["title"].lower()))
+    return out
+
+
+def _classify_personal_event(ev):
+    title = (ev.get("title") or "").lower()
+    return "reminder" if any(w in title for w in _REMINDER_WORDS) else "event"
+
+
+def merge_upcoming_items(personal_events, festivals):
+    """Chronological, deduplicated mix of personal events/reminders and festivals."""
+    merged = []
+    for ev in personal_events:
+        merged.append({
+            "title": ev["title"],
+            "date": ev.get("date", ""),
+            "days_left": int(ev.get("days_left", 0)),
+            "kind": _classify_personal_event(ev),
+        })
+    merged.extend(festivals)
+    seen = set()
+    out = []
+    for item in sorted(merged, key=lambda x: (x["days_left"], x["title"].lower())):
+        key = re.sub(r"[^a-z0-9]+", " ", (item["title"] or "").lower()).strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        item = dict(item)
+        item["badge"] = _countdown_label(item["days_left"])
+        out.append(item)
+    return out
 
 
 def read_log_tail(max_lines=40):
@@ -882,9 +977,14 @@ class DashboardState:
         self.system = {
             "cpu_percent": 0.0,
             "cpu_temp": 0.0,
+            "cpu_model": "",
+            "cpu_cores": 0,
+            "os_name": "",
+            "kernel": "",
             "ram_percent": 0.0,
             "ram_used_mb": 0,
             "ram_total_mb": 0,
+            "ram_avail_mb": 0,
             "disk_percent": 0.0,
             "disk_free_gb": 0.0,
             "uptime_str": "--",
@@ -1035,11 +1135,13 @@ def record_alert_event(kind, message, priority="info"):
 
 
 def refresh_events_state():
+    """Merge personal events/reminders with the built-in festival calendar."""
     raw_events = load_raw_events()
-    parsed = parse_upcoming_events(raw_events)
+    parsed_personal = parse_upcoming_events(raw_events)
+    merged = merge_upcoming_items(parsed_personal, get_upcoming_festivals())
     with STATE.lock:
-        STATE.events = parsed[:5]
-    return parsed
+        STATE.events = merged[:8]
+    return merged
 
 # Moon phase calculation using BMP characters only
 def get_moon_phase(dt=None):
@@ -1537,6 +1639,35 @@ def system_stats_worker():
     prev_sec_events = last_sec[1]
     prev_inet_offline = False
 
+    # Static host specs - detected once from the machine this runs on (never hard-coded).
+    cpu_model = ""
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.lower().startswith("model name"):
+                    cpu_model = line.split(":", 1)[1].strip()
+                    break
+    except Exception:
+        pass
+    os_name = ""
+    try:
+        with open("/etc/os-release", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("PRETTY_NAME="):
+                    os_name = line.split("=", 1)[1].strip().strip('"')
+                    break
+    except Exception:
+        pass
+    try:
+        kernel_ver = os.uname().release
+    except Exception:
+        kernel_ver = ""
+    with STATE.lock:
+        STATE.system["cpu_model"] = cpu_model or "Unknown CPU"
+        STATE.system["cpu_cores"] = os.cpu_count() or 1
+        STATE.system["os_name"] = os_name or "Linux"
+        STATE.system["kernel"] = kernel_ver
+
     while True:
         try:
             cpu_pct = 0.0
@@ -1584,6 +1715,7 @@ def system_stats_worker():
                 ram_pct = round((used / tot) * 100.0, 1)
                 mem_used_mb = int(used / 1024)
                 mem_total_mb = int(tot / 1024)
+                mem_avail_mb = int(avail / 1024)
 
             st = os.statvfs("/")
             d_total = st.f_blocks * st.f_frsize
@@ -1740,6 +1872,7 @@ def system_stats_worker():
                 STATE.system["ram_percent"] = ram_pct
                 STATE.system["ram_used_mb"] = mem_used_mb
                 STATE.system["ram_total_mb"] = mem_total_mb
+                STATE.system["ram_avail_mb"] = mem_avail_mb
                 STATE.system["disk_percent"] = disk_pct
                 STATE.system["disk_free_gb"] = disk_free_gb
                 STATE.system["usb_status"] = last_usb
@@ -2137,6 +2270,44 @@ def _parse_opensky_flights(lat, lon, radius_nm, max_alt_ft, headers):
             "fetched_at": now,
         })
     return flights
+
+RADAR_RANGES = (5, 10, 25, 50, 100)
+
+
+def current_radius_km():
+    try:
+        return float(CONFIG.get("flights", {}).get("radius_km", 10) or 10)
+    except (TypeError, ValueError):
+        return 10.0
+
+
+def next_radar_range(cur, direction):
+    ranges = list(RADAR_RANGES)
+    if direction > 0:
+        return next((r for r in ranges if r > cur), ranges[-1])
+    return next((r for r in reversed(ranges) if r < cur), ranges[0])
+
+
+def apply_flight_radius(km=None, step=None):
+    """Set or step the flight radar detection radius. Returns (ok, message, radius_km)."""
+    cur = current_radius_km()
+    if step is not None:
+        km = next_radar_range(cur, int(step))
+    try:
+        km = float(km)
+    except (TypeError, ValueError):
+        return False, f"Invalid radius: {km!r}", cur
+    if not 1 <= km <= 150:
+        return False, "Radius must be between 1 and 150 km", cur
+    CONFIG.setdefault("flights", {})["radius_km"] = km
+    CONFIG["flights"]["radius_nm"] = round(km / 1.852, 2)
+    save_config_atomic()
+    with STATE.lock:
+        STATE.flights = [f for f in STATE.flights if f.get("dist_km", 999) <= km]
+        STATE.preview_flights = [f for f in STATE.preview_flights if f.get("dist_km", 999) <= km]
+    log_msg(f"Flight radar radius set to {km:g} km")
+    return True, f"Radar range: {km:g} km", km
+
 
 def flights_worker():
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -2953,6 +3124,11 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
 
         manifest_href = "/manifest.json?" + urllib.parse.urlencode({"token": token})
         js_token = json.dumps(token)
+        _page_names = {0: "Main", 1: "Weather", 2: "System", 3: "Money", 4: "Sky Dome", 5: "Flight Radar", 6: "Server Photos"}
+        slide_btns = "".join(
+            f'<button id="pg{p}" onclick="setPage({p})">{i + 1}. {_page_names.get(p, p)}</button>'
+            for i, p in enumerate(enabled_page_indices())
+        )
         html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -3064,12 +3240,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     <div class="card">
       <h2>Slide Switcher <span id="rotState" style="color:#FBBF24;font-size:0.72rem;"></span></h2>
       <div class="page-grid">
-        <button id="pg0" onclick="setPage(0)">1. Main</button>
-        <button id="pg1" onclick="setPage(1)">2. Weather</button>
-        <button id="pg2" onclick="setPage(2)">3. System</button>
-        <button id="pg3" onclick="setPage(3)">4. Money</button>
-        <button id="pg4" onclick="setPage(4)">5. Sky Dome</button>
-        <button id="pg5" onclick="setPage(5)">6. Flight Radar</button>
+        {slide_btns}
       </div>
       <div class="btn-row" style="margin-top:8px;">
         <button class="btn-muted" onclick="stepPage(-1)">&lt; Prev</button>
@@ -3530,15 +3701,21 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 STATE.user_message_priority = "info"
                 resp = {"status": "Banner cleared"}
             elif endpoint == "page":
-                p = max(0, min(enabled_slide_count() - 1, int(data.get("page", 0))))
-                STATE.page_switch_req = p
-                # Reflect the new slide immediately in /api/status so the Telegram
-                # inline panel updates on the first tap (Tk applies visuals on next tick).
-                STATE.active_page = p
-                resp = {"status": f"Switched to slide {p + 1}"}
+                p = int(data.get("page", 0))
+                enabled = enabled_page_indices()
+                if p not in enabled:
+                    resp = {"error": f"Slide {p + 1} is disabled in pages_enabled"}
+                else:
+                    STATE.page_switch_req = p
+                    # Reflect the new slide immediately in /api/status so the Telegram
+                    # inline panel updates on the first tap (Tk applies visuals on next tick).
+                    STATE.active_page = p
+                    resp = {"status": f"Switched to slide {p + 1}"}
             elif endpoint == "page/step":
                 delta = int(data.get("delta", 1))
-                p = (STATE.active_page + delta) % enabled_slide_count()
+                enabled = enabled_page_indices()
+                cur = STATE.active_page if STATE.active_page in enabled else enabled[0]
+                p = enabled[(enabled.index(cur) + delta) % len(enabled)]
                 STATE.page_switch_req = p
                 STATE.active_page = p
                 resp = {"status": f"Switched to slide {p + 1}"}
@@ -3578,6 +3755,15 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
             elif endpoint == "flights/toggle":
                 STATE.flight_map_toggle_req = True
                 resp = {"status": "Toggled flight map"}
+            elif endpoint == "flights/radius":
+                try:
+                    if data.get("step") is not None:
+                        ok_r, msg_r, km_r = apply_flight_radius(step=int(data.get("step", 0)))
+                    else:
+                        ok_r, msg_r, km_r = apply_flight_radius(data.get("km"))
+                    resp = {"status": msg_r, "radius_km": km_r} if ok_r else {"error": msg_r}
+                except (TypeError, ValueError):
+                    resp = {"error": "Invalid radius"}
             elif endpoint == "sky/toggle":
                 STATE.sky_dome_toggle_req = True
                 resp = {"status": "Toggled Sky & ISS Dome"}
@@ -3895,6 +4081,10 @@ class DashboardApp:
 
         root.bind("<Escape>", lambda e: self.quit_app())
         root.bind("<Left>", lambda e: self.change_page(-1))
+        for seq in ("<plus>", "<equal>", "<KP_Add>"):
+            root.bind(seq, lambda e: self.step_flight_radius(1))
+        for seq in ("<minus>", "<underscore>", "<KP_Subtract>"):
+            root.bind(seq, lambda e: self.step_flight_radius(-1))
         root.bind("<Right>", lambda e: self.change_page(1))
         root.bind("<space>", lambda e: self.toggle_pause_rotation())
         root.bind("<n>", lambda e: self.skip_photo())
@@ -4046,12 +4236,37 @@ class DashboardApp:
         )
         self.slideshow_canvas.place(x=self.sidebar_w, y=0)
 
+        # Thought of the day strip across the bottom of the photo pane
+        self.thought_h = 78
+        self.thought_frame = tk.Frame(
+            self.page_main, bg="#0B1324", highlightbackground="#1E3A5F", highlightthickness=1
+        )
+        self.thought_frame.place(
+            x=self.sidebar_w, y=self.top_h - self.thought_h,
+            width=self.right_w - 2, height=self.thought_h - 2
+        )
+        self.lbl_thought_tag = tk.Label(
+            self.thought_frame, text="THOUGHT FOR TODAY", font=("DejaVu Sans", 8, "bold"),
+            bg="#0B1324", fg=self.theme["accent"]
+        )
+        self.lbl_thought_tag.pack(anchor="w", padx=10, pady=(4, 0))
+        self.lbl_thought_text = tk.Label(
+            self.thought_frame, text="Loading thought...", font=("DejaVu Sans", 10, "italic"),
+            bg="#0B1324", fg="#E2E8F0", wraplength=self.right_w - 30, justify="left", anchor="w"
+        )
+        self.lbl_thought_text.pack(anchor="w", padx=10)
+        self.lbl_thought_author = tk.Label(
+            self.thought_frame, text="", font=("DejaVu Sans", 9, "bold"),
+            bg="#0B1324", fg="#38BDF8", anchor="w"
+        )
+        self.lbl_thought_author.pack(anchor="w", padx=10)
+
         self.photo_caption_bg_id = self.slideshow_canvas.create_rectangle(
-            10, self.top_h - 32, 170, self.top_h - 8,
+            10, self.top_h - self.thought_h - 32, 170, self.top_h - self.thought_h - 8,
             fill="#070C16", outline="#1E293B", width=1
         )
         self.photo_caption_id = self.slideshow_canvas.create_text(
-            18, self.top_h - 20, text="Random Photo", anchor="w",
+            18, self.top_h - self.thought_h - 20, text="Random Photo", anchor="w",
             fill="#E2E8F0", font=("DejaVu Sans", 9, "bold")
         )
 
@@ -4084,7 +4299,7 @@ class DashboardApp:
 
         # 4. Key Hints
         self.hint_bar = tk.Label(
-            self.root, text="[<-/->] [1-7] Slide  [Space] Pause  [N] Photo  [P] Gallery  [S] Sky  [M] Flight  [T] Theme  [D] Night Clock  [R] Reload  [Esc] Exit",
+            self.root, text="[<-/->] [1-N] Slide  [Space] Pause  [N] Photo  [S] Sky  [M] Flight  [+/-] Radar Zoom  [T] Theme  [D] Night Clock  [R] Reload  [Esc] Exit",
             font=("DejaVu Sans", 8), bg="#1E293B", fg="#E2E8F0"
         )
 
@@ -4147,18 +4362,13 @@ class DashboardApp:
         self.card_event = tk.Frame(self.sidebar_frame, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
         self.card_event.place(x=14, y=334, width=self.sidebar_w - 28, height=118)
 
-        t_ev_main = tk.Label(self.card_event, text="UPCOMING EVENT & REMINDERS", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
-        t_ev_main.place(x=14, y=8)
+        t_ev_main = tk.Label(self.card_event, text="UPCOMING  \u2022  EVENTS \u00b7 FESTIVALS \u00b7 REMINDERS", font=("DejaVu Sans", 9, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_ev_main.place(x=14, y=6)
         self._themed_titles.append(t_ev_main)
 
-        self.lbl_event_title = tk.Label(self.card_event, text="Checking calendar...", font=("DejaVu Sans", 13, "bold"), bg=self.theme["card_bg"], fg=self.theme["fg"])
-        self.lbl_event_title.place(x=14, y=36)
-
-        self.lbl_event_badge = tk.Label(self.card_event, text="--", font=("DejaVu Sans", 11, "bold"), bg="#0284C7", fg="white", padx=8, pady=2)
-        self.lbl_event_badge.place(x=14, y=72)
-
-        self.lbl_event_sub = tk.Label(self.card_event, text="", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
-        self.lbl_event_sub.place(x=120, y=74)
+        self.main_ev_container = tk.Frame(self.card_event, bg=self.theme["card_bg"])
+        self.main_ev_container.place(x=14, y=28, width=self.sidebar_w - 56, height=86)
+        self._main_ev_sig = None
 
     # ---------------- PAGE 5: FULL-SCREEN SKY & ISS DOME ----------------
     def build_page_sky(self):
@@ -4339,6 +4549,8 @@ class DashboardApp:
         self.lbl_sys_cpu.pack(anchor="w", padx=12)
         self.lbl_sys_temp = tk.Label(self.c_cpu, text="Temp: --\u00b0C  \u2022  Load: --", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
         self.lbl_sys_temp.pack(anchor="w", padx=12, pady=2)
+        self.lbl_sys_cpu_hw = tk.Label(self.c_cpu, text="CPU: detecting...", font=("DejaVu Sans", 8), bg=self.theme["card_bg"], fg=self.theme["fg_sub"], anchor="w")
+        self.lbl_sys_cpu_hw.pack(anchor="w", padx=12)
 
         self.c_ram = tk.Frame(self.page_system, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
         self.c_ram.place(x=14 + cw + 7, y=8, width=cw, height=ch)
@@ -4410,6 +4622,8 @@ class DashboardApp:
         self.lbl_sys_uptime.pack(anchor="w", padx=12, pady=1)
         self.lbl_sys_ts = tk.Label(self.c_pwr, text="Tailscale: --", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
         self.lbl_sys_ts.pack(anchor="w", padx=12, pady=2)
+        self.lbl_sys_os = tk.Label(self.c_pwr, text="OS: detecting...", font=("DejaVu Sans", 8), bg=self.theme["card_bg"], fg=self.theme["fg_sub"], anchor="w")
+        self.lbl_sys_os.pack(anchor="w", padx=12)
 
         self.card_hist = tk.Frame(self.page_system, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
         self.card_hist.place(x=14, y=304, width=self.screen_w - 28, height=148)
@@ -4657,7 +4871,11 @@ class DashboardApp:
             ads_p = STATE.system.get("ads_percent", "--")
             ap_idx = STATE.active_page
             is_paused = STATE.rotation_paused
+        enabled_now = set(enabled_page_indices())
         for i_dot, dl in enumerate(self.page_dot_labels):
+            if i_dot not in enabled_now:
+                dl.config(bg=hdr_bg, fg="#1E293B")  # disabled slide: nearly invisible dot
+                continue
             if active_msg:
                 inactive_col = "#5C1919" if "ALERT" in active_msg else "#075985"
                 dot_fg = "#FFFFFF" if i_dot == ap_idx else inactive_col
@@ -4740,19 +4958,39 @@ class DashboardApp:
 
         with STATE.lock:
             events = list(STATE.events)
-        if events:
-            top_ev = events[0]
-            self.lbl_event_title.config(text=safe_tcl(top_ev["title"]))
-            self.lbl_event_badge.config(text=safe_tcl(top_ev["badge"]))
-            if len(events) > 1:
-                self.lbl_event_sub.config(text=safe_tcl(f"Next: {events[1]['title']} ({events[1]['badge']})"))
-            else:
-                self.lbl_event_sub.config(text="")
-        else:
-            self.lbl_event_title.config(text="No upcoming events")
-            self.lbl_event_badge.config(text="CLEAR")
-            self.lbl_event_sub.config(text="Add via Phone Remote -> Events")
 
+        # Main slide: unified events/festivals/reminders list (compact rows)
+        ev_sig = (self.current_theme_name, tuple((e.get("kind"), e.get("title"), e.get("badge")) for e in events[:3]))
+        if ev_sig != self._main_ev_sig:
+            self._main_ev_sig = ev_sig
+            for widget in self.main_ev_container.winfo_children():
+                widget.destroy()
+            if events:
+                for ev in events[:3]:
+                    meta = EVENT_KIND_META.get(ev.get("kind", "event"), EVENT_KIND_META["event"])
+                    row = tk.Frame(self.main_ev_container, bg=self.theme["card_bg"])
+                    row.pack(fill=tk.X, pady=1)
+                    tk.Label(
+                        row, text=meta["tag"], font=("DejaVu Sans", 7, "bold"),
+                        bg=meta["color"], fg="#0B1324", padx=4
+                    ).pack(side=tk.LEFT)
+                    raw_title = ev.get("title") or ""
+                    short_title = raw_title[:24] + ("..." if len(raw_title) > 24 else "")
+                    tk.Label(
+                        row, text=safe_tcl(" " + short_title), font=("DejaVu Sans", 9),
+                        bg=self.theme["card_bg"], fg=self.theme["fg"], anchor="w"
+                    ).pack(side=tk.LEFT)
+                    tk.Label(
+                        row, text=safe_tcl(ev.get("badge", "")), font=("DejaVu Sans", 8, "bold"),
+                        bg=self.theme["card_bg"], fg=meta["color"]
+                    ).pack(side=tk.RIGHT)
+            else:
+                tk.Label(
+                    self.main_ev_container, text="No upcoming events or festivals",
+                    font=("DejaVu Sans", 9), bg=self.theme["card_bg"], fg=self.theme["fg_sub"]
+                ).pack(anchor="w", pady=6)
+
+        # Archived money slide's event card (hidden in the lean profile, kept working)
         ev_sig = (self.current_theme_name, tuple((e.get("badge"), e.get("title")) for e in events[:4]))
         if ev_sig != self._p4_ev_sig:
             self._p4_ev_sig = ev_sig
@@ -4760,9 +4998,10 @@ class DashboardApp:
                 widget.destroy()
             if events:
                 for ev in events[:4]:
+                    meta = EVENT_KIND_META.get(ev.get("kind", "event"), EVENT_KIND_META["event"])
                     row = tk.Frame(self.p4_ev_container, bg=self.theme["card_bg"])
                     row.pack(fill=tk.X, pady=2)
-                    tk.Label(row, text=safe_tcl(ev["badge"]), font=("DejaVu Sans", 10, "bold"), bg="#0284C7", fg="white", padx=6).pack(side=tk.LEFT)
+                    tk.Label(row, text=safe_tcl(ev["badge"]), font=("DejaVu Sans", 10, "bold"), bg=meta["color"], fg="#0B1324", padx=6).pack(side=tk.LEFT)
                     tk.Label(row, text=safe_tcl(f" {ev['title']}"), font=("DejaVu Sans", 11), bg=self.theme["card_bg"], fg=self.theme["fg"]).pack(side=tk.LEFT)
             else:
                 tk.Label(self.p4_ev_container, text="No upcoming events. Add from Phone Remote.", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"]).pack(anchor="w", pady=6)
@@ -4779,6 +5018,10 @@ class DashboardApp:
         self.lbl_quote_text.config(text=safe_tcl(f"“{q['text']}”"))
         self.lbl_quote_author.config(text=safe_tcl(f"— {q['author']}"))
 
+        # Thought of the day on the Main slide photo pane
+        self.lbl_thought_text.config(text=safe_tcl(f"“{q['text']}”"))
+        self.lbl_thought_author.config(text=safe_tcl(f"— {q['author']}"))
+
         self.update_system_page_ui()
         self.update_flight_display()
         if STATE.active_page == 4:
@@ -4791,6 +5034,8 @@ class DashboardApp:
         with STATE.lock:
             overhead = [dict(f) for f in STATE.flights]
             cur_p = STATE.active_page
+        if 5 not in enabled_page_indices():
+            return
         if cur_p == 5:
             if overhead:
                 for f in overhead:
@@ -4824,8 +5069,8 @@ class DashboardApp:
         new_overhead = active_ov_hexes - self._seen_overhead_hexes
         self._seen_overhead_hexes = active_ov_hexes
 
-        # Auto-switch full screen to Page 5 whenever an aircraft enters 10 km Local radius
-        if new_overhead and not (new_overhead <= self.flight_map_dismissed_hexes):
+        # Auto-switch full screen to Page 5 whenever an aircraft enters the radar radius
+        if new_overhead and 5 in enabled_page_indices() and not (new_overhead <= self.flight_map_dismissed_hexes):
             if cur_p != 5:
                 self._flight_auto_return_page = cur_p
             self._flight_auto_active = True
@@ -4874,6 +5119,8 @@ class DashboardApp:
     def toggle_sky_dome(self):
         with STATE.lock:
             cur_p = STATE.active_page
+        if 4 not in enabled_page_indices():
+            return
         self.last_page_change = time.time()
         if cur_p == 4:
             self.set_page(0)
@@ -5020,7 +5267,7 @@ class DashboardApp:
             if len(first_m) > 28:
                 first_m = first_m[:27] + "."
             isro_tag = f"  \u2022  ISRO: {first_m}"
-        meta_txt = f"Sun: {st['sunrise']} - {st['sunset']}  \u2022  Moon: {m_name}  \u2022  10 km Local Radar{isro_tag}"
+        meta_txt = f"Sun: {st['sunrise']} - {st['sunset']}  \u2022  Moon: {m_name}  \u2022  {current_radius_km():g} km Local Radar{isro_tag}"
         self.lbl_sky_meta.config(text=safe_tcl(meta_txt))
 
     def _animate_sky_dome(self):
@@ -5072,7 +5319,7 @@ class DashboardApp:
 
         # Center 10 km Chennai flight radar circle
         c.create_oval(cx - 24, cy - 24, cx + 24, cy + 24, outline="#EF4444", dash=(3, 3), width=1.5)
-        c.create_text(cx, cy + 15, text="10 km Radar", fill="#FCA5A5", font=("DejaVu Sans", 7, "bold"))
+        c.create_text(cx, cy + 15, text=f"{current_radius_km():g} km Radar", fill="#FCA5A5", font=("DejaVu Sans", 7, "bold"))
         c.create_polygon(cx, cy - 5, cx + 5, cy, cx, cy + 5, cx - 5, cy, fill="#EF4444", outline="#FEF08A")
 
         # Cardinal + intercardinal markers
@@ -5174,10 +5421,10 @@ class DashboardApp:
         c.create_text(mx0 + 12, 172, text=safe_tcl(f"Sunrise {st['sunrise']}   \u2022   Sunset {st['sunset']}"), fill="#F8FAFC", font=("DejaVu Sans", 9, "bold"), anchor="w")
         c.create_text(mx0 + 12, 193, text=safe_tcl(f"Moon: {m_name} {m_icon}"), fill="#CBD5E1", font=("DejaVu Sans", 8), anchor="w")
         if st.get("ov_count", 0) > 0:
-            radar_st = f"10 km Airspace: {st['ov_count']} overhead"
+            radar_st = f"{current_radius_km():g} km Airspace: {st['ov_count']} overhead"
             radar_fg = "#FCA5A5"
         else:
-            radar_st = "10 km Airspace: Clear  \u2022  Alert <= 10 km"
+            radar_st = f"{current_radius_km():g} km Airspace: Clear  \u2022  Alert <= {current_radius_km():g} km"
             radar_fg = "#34D399"
         c.create_text(mx0 + 12, 213, text=safe_tcl(radar_st), fill=radar_fg, font=("DejaVu Sans", 8, "bold"), anchor="w")
 
@@ -5233,7 +5480,7 @@ class DashboardApp:
                 c.create_text(rx0 + 12, cy_card + 86, text=safe_tcl(nx_s), fill="#38BDF8", font=("DejaVu Sans", 8, "bold"), anchor="w")
 
     def _update_flight_hud(self, fl, idx, total, is_live_crossing):
-        self.lbl_flight_badge.config(text=safe_tcl("\u2708 OVERHEAD 10KM"), bg="#DC2626")
+        self.lbl_flight_badge.config(text=safe_tcl(f"\u2708 OVERHEAD {current_radius_km():g}KM"), bg="#DC2626")
 
         cs_disp = fl["callsign"]
         if fl.get("iata") and fl["iata"] != fl["callsign"]:
@@ -5284,7 +5531,7 @@ class DashboardApp:
             self.lbl_map_dst.place_forget()
             self.flight_prog_canvas.place_forget()
             brng_lbl = f"Heading {fl['track']}\u00b0 ({_compass_dir(fl['track'])})" if fl.get("track") is not None else "Live Track"
-            rt_txt = f"Crossing Chennai 10 km Zone  \u2022  {brng_lbl}"
+            rt_txt = f"Crossing Chennai {current_radius_km():g} km Zone  \u2022  {brng_lbl}"
             self.lbl_flight_route.config(text=safe_tcl(rt_txt), fg=self.theme["accent"])
             self.lbl_flight_route.place(x=14, y=34)
 
@@ -5298,13 +5545,13 @@ class DashboardApp:
             parts.append(f"Squawk: {fl['squawk']}")
         if fl.get("reg"):
             parts.append(f"Reg: {fl['reg']}")
-        parts.append("Local 10 km Radar")
+        parts.append(f"Local {current_radius_km():g} km Radar")
         self.lbl_flight_meta.config(text=safe_tcl("  \u2022  ".join(parts)))
 
     def _update_flight_clear_hud(self, last_fl):
-        self.lbl_flight_badge.config(text=safe_tcl("\u2708 10 KM RADAR"), bg="#0284C7")
-        self.lbl_flight_title.config(text=safe_tcl("Chennai Airspace Clear (0 within 10 km)"))
-        self.lbl_flight_dist.config(text=safe_tcl("Auto-Popup: Active (10 km)"))
+        self.lbl_flight_badge.config(text=safe_tcl(f"\u2708 {current_radius_km():g} KM RADAR"), bg="#0284C7")
+        self.lbl_flight_title.config(text=safe_tcl(f"Chennai Airspace Clear (0 within {current_radius_km():g} km)"))
+        self.lbl_flight_dist.config(text=safe_tcl(f"Auto-Popup: Active ({current_radius_km():g} km)"))
 
         self.lbl_map_orig.place_forget()
         self.lbl_map_dst.place_forget()
@@ -5319,7 +5566,7 @@ class DashboardApp:
             ago_s = max(0, int(time.time() - last_fl.get("seen_at", time.time())))
             ago_txt = f"{ago_s}s ago" if ago_s < 60 else (f"{ago_s // 60}m ago" if ago_s < 3600 else f"{ago_s // 3600}h {(ago_s % 3600) // 60}m ago")
             air_part = f" - {airline}" if airline else ""
-            rt_txt = f"Last 10 km Crossing: {code}{air_part}{rt_part}  \u2022  {ago_txt}"
+            rt_txt = f"Last {current_radius_km():g} km Crossing: {code}{air_part}{rt_part}  \u2022  {ago_txt}"
             self.lbl_flight_route.config(text=safe_tcl(rt_txt), fg="#FBBF24")
             self.lbl_flight_route.place(x=14, y=34)
 
@@ -5330,9 +5577,9 @@ class DashboardApp:
                 parts.append(f"Reg: {last_fl['reg']}")
             self.lbl_flight_meta.config(text=safe_tcl("  \u2022  ".join(parts)))
         else:
-            self.lbl_flight_route.config(text=safe_tcl("Scanning 10 km radius around Chennai (13.0827\u00b0N, 80.2707\u00b0E) every 15s"), fg=self.theme["accent"])
+            self.lbl_flight_route.config(text=safe_tcl(f"Scanning {current_radius_km():g} km radius around Chennai (13.0827\u00b0N, 80.2707\u00b0E) every 15s  \u2022  [+/-] Zoom"), fg=self.theme["accent"])
             self.lbl_flight_route.place(x=14, y=34)
-            self.lbl_flight_meta.config(text=safe_tcl("Automatically switches to full-screen live track whenever any aircraft enters 10 km of Home"))
+            self.lbl_flight_meta.config(text=safe_tcl(f"Automatically switches to full-screen live track whenever any aircraft enters {current_radius_km():g} km of Home"))
 
     def _request_map_tiles(self, tile_key, zoom, vx0, vy0, mw, mh):
         if self._map_loading_key == tile_key:
@@ -5448,18 +5695,19 @@ class DashboardApp:
         hx, hy = to_xy(home_lat, home_lon)
         frame = self._map_anim_frame
 
-        # Draw local 5 km and 10 km radar rings around Chennai whenever scale permits
+        # Draw local radar rings around Chennai whenever scale permits (half + full radius)
+        R_km = current_radius_km()
         px_5km_x, _ = to_xy(home_lat, home_lon + (5.0 / 111.32) / max(0.2, math.cos(math.radians(home_lat))))
         r5 = abs(px_5km_x - hx)
         if r5 >= 8:
-            for mult, lbl, col in [(1, "5 km", "#1E3A5F"), (2, "10 km", "#0284C7")]:
-                rr = r5 * mult
-                c.create_oval(hx - rr, hy - rr, hx + rr, hy + rr, outline=col, dash=(5, 4), width=1.4 if mult == 2 else 1)
-                c.create_text(hx + 6, hy - rr + 10, text=lbl, fill="#7DD3FC" if mult == 2 else "#64748B", font=("DejaVu Sans", 8, "bold"), anchor="w")
+            for km, col, wpx in ((R_km / 2.0, "#1E3A5F", 1), (R_km, "#0284C7", 1.4)):
+                rr = r5 * (km / 5.0)
+                c.create_oval(hx - rr, hy - rr, hx + rr, hy + rr, outline=col, dash=(5, 4), width=wpx)
+                c.create_text(hx + 6, hy - rr + 10, text=f"{km:g} km", fill="#7DD3FC" if km == R_km else "#64748B", font=("DejaVu Sans", 8, "bold"), anchor="w")
 
         if fl is None:
-            # Clear 10 km Radar Mode: crosshairs + animated rotating radar sweep inside 10 km ring
-            r10 = max(60, r5 * 2)
+            # Clear Radar Mode: crosshairs + animated rotating radar sweep inside the radius ring
+            r10 = max(60, r5 * (R_km / 5.0))
             c.create_line(hx - r10, hy, hx + r10, hy, fill="#162D4C", width=1)
             c.create_line(hx, hy - r10, hx, hy + r10, fill="#162D4C", width=1)
             sweep_deg = (frame * 5) % 360
@@ -5484,18 +5732,18 @@ class DashboardApp:
                 code = last_fl.get("iata") or last_fl["callsign"]
                 ago_s = max(0, int(time.time() - last_fl.get("seen_at", time.time())))
                 ago_txt = f"{ago_s}s ago" if ago_s < 60 else (f"{ago_s // 60}m ago" if ago_s < 3600 else f"{ago_s // 3600}h {(ago_s % 3600) // 60}m ago")
-                c.create_text(bx0 + 12, by0 + 14, text="LAST 10 KM HOME CROSSING", fill="#FBBF24", font=("DejaVu Sans", 8, "bold"), anchor="w")
+                c.create_text(bx0 + 12, by0 + 14, text=f"LAST {current_radius_km():g} KM HOME CROSSING", fill="#FBBF24", font=("DejaVu Sans", 8, "bold"), anchor="w")
                 rt_str = f"  ({last_fl['orig_code']} \u2192 {last_fl['dst_code']})" if (last_fl.get("route_valid") and last_fl.get("orig_code") and last_fl.get("dst_code")) else ""
                 c.create_text(bx0 + 12, by0 + 36, text=safe_tcl(f"{code}{rt_str}  \u2022  {ago_txt}"), fill="#F8FAFC", font=("DejaVu Sans", 10, "bold"), anchor="w")
                 c.create_text(bx0 + 12, by0 + 57, text=safe_tcl(f"{last_fl.get('aircraft', 'Aircraft')}  \u2022  {last_fl['dist_km']} km {last_fl.get('compass', '')}"), fill="#CBD5E1", font=("DejaVu Sans", 8), anchor="w")
                 c.create_text(bx0 + 12, by0 + 77, text=safe_tcl(f"Alt: {last_fl['alt_ft']:,} ft  \u2022  Speed: {last_fl.get('speed_kmh', '--')} km/h"), fill="#38BDF8", font=("DejaVu Sans", 8, "bold"), anchor="w")
             else:
-                c.create_text(bx0 + 12, by0 + 14, text="HOME 10 KM RADAR ACTIVE", fill="#38BDF8", font=("DejaVu Sans", 8, "bold"), anchor="w")
-                c.create_text(bx0 + 12, by0 + 38, text="Monitoring 10 km circle around Chennai", fill="#F8FAFC", font=("DejaVu Sans", 9, "bold"), anchor="w")
+                c.create_text(bx0 + 12, by0 + 14, text=f"HOME {current_radius_km():g} KM RADAR ACTIVE", fill="#38BDF8", font=("DejaVu Sans", 8, "bold"), anchor="w")
+                c.create_text(bx0 + 12, by0 + 38, text=f"Monitoring {current_radius_km():g} km circle around Chennai  \u2022  [+/-] Zoom", fill="#F8FAFC", font=("DejaVu Sans", 9, "bold"), anchor="w")
                 c.create_text(bx0 + 12, by0 + 59, text="Center: 13.0827\u00b0N, 80.2707\u00b0E", fill="#CBD5E1", font=("DejaVu Sans", 8), anchor="w")
                 c.create_text(bx0 + 12, by0 + 78, text="Full-screen popup activates on crossing", fill="#34D399", font=("DejaVu Sans", 8, "bold"), anchor="w")
 
-            self._draw_pill_label(c, 12, 16, "\u25cf 10 KM HOME RADAR  \u2022  CLEAR", "#7DD3FC", bg="#09111E", border="#1E293B", anchor="w")
+            self._draw_pill_label(c, 12, 16, f"\u25cf {current_radius_km():g} KM HOME RADAR  \u2022  CLEAR", "#7DD3FC", bg="#09111E", border="#1E293B", anchor="w")
         else:
             ax, ay = to_xy(ac_lat, ac_lon)
             if has_route:
@@ -5582,7 +5830,7 @@ class DashboardApp:
             tag_y = ay - 22 if ay > 48 else ay + 24
             self._draw_pill_label(c, tag_x, tag_y, tag_txt, "#FFFFFF", bg="#0F172A", border="#38BDF8")
 
-            self._draw_pill_label(c, 12, 16, "\u25cf LIVE OVERHEAD HOME (<= 10 KM)", "#FCA5A5", bg="#09111E", border="#991B1B", anchor="w")
+            self._draw_pill_label(c, 12, 16, f"\u25cf LIVE OVERHEAD HOME (<= {current_radius_km():g} KM)", "#FCA5A5", bg="#09111E", border="#991B1B", anchor="w")
 
         tog_id = c.create_text(mw - 14, 16, text=safe_tcl("[M] Back to Main"), fill="#94A3B8", font=("DejaVu Sans", 8, "bold"), anchor="e")
         tb = c.bbox(tog_id)
@@ -5616,9 +5864,12 @@ class DashboardApp:
 
         self.lbl_sys_cpu.config(text=f"{cpu_p}%", fg=cpu_col)
         self.lbl_sys_temp.config(text=safe_tcl(f"Temp: {cpu_t}\u00b0C  \u2022  Load: {s.get('load_avg', '--')}"), fg=cpu_col)
+        self.lbl_sys_cpu_hw.config(text=safe_tcl(f"{(s.get('cpu_model') or 'CPU')[:30]} \u2022 {s.get('cpu_cores', '?')} cores"))
 
         self.lbl_sys_ram.config(text=f"{ram_p}%", fg=ram_col)
-        self.lbl_sys_ram_sub.config(text=f"{s['ram_used_mb']} MB used / {s['ram_total_mb']} MB")
+        self.lbl_sys_ram_sub.config(
+            text=safe_tcl(f"{s['ram_used_mb']} MB used \u2022 {s.get('ram_avail_mb', 0)} MB free / {s['ram_total_mb']} MB")
+        )
 
         self.lbl_sys_disk.config(text=f"{disk_p}%", fg=disk_col)
         self.lbl_sys_disk_sub.config(text=f"{s['disk_free_gb']} GB Free on /")
@@ -5663,6 +5914,7 @@ class DashboardApp:
             text=f"Tailscale: {s['tailscale_status']}",
             fg="#10B981" if s["tailscale_status"] == "Connected" else self.theme["fg_sub"]
         )
+        self.lbl_sys_os.config(text=safe_tcl(f"{s.get('os_name') or 'Linux'} \u2022 {s.get('kernel') or ''}")[:52])
 
         if STATE.active_page == 2:
             self.draw_sparklines(s["cpu_history"], s["ram_history"], s.get("net_history"))
@@ -5969,9 +6221,17 @@ class DashboardApp:
             self.page_photos.place(x=0, y=0)
             self.update_server_photos_slide(advance=True)
 
+    def step_flight_radius(self, direction):
+        ok, msg, _km = apply_flight_radius(step=direction)
+        log_msg(msg)
+        if ok and STATE.active_page == 5:
+            self._draw_flight_map_canvas()
+
     def change_page(self, direction):
+        enabled = enabled_page_indices()
         with STATE.lock:
-            p = (STATE.active_page + direction) % enabled_slide_count()
+            cur = STATE.active_page if STATE.active_page in enabled else enabled[0]
+            p = enabled[(enabled.index(cur) + direction) % len(enabled)]
         self.last_page_change = time.time()
         self._flight_auto_active = False
         if p == 5:
@@ -5997,9 +6257,10 @@ class DashboardApp:
         self.set_night_sleep(False)
         self.last_page_change = time.time()
         self._flight_auto_active = False
-        target = num_1_to_7 - 1
-        if target >= enabled_slide_count():
+        enabled = enabled_page_indices()
+        if num_1_to_7 > len(enabled):
             return
+        target = enabled[num_1_to_7 - 1]
         if target == 5:
             self.flight_map_dismissed_hexes.clear()
         self.set_page(target)
@@ -6083,6 +6344,8 @@ class DashboardApp:
         self.root.after(300000, self.update_burn_in_protection)
 
     def _on_dot_click(self, page_idx):
+        if page_idx not in enabled_page_indices():
+            return
         self.set_night_sleep(False)
         self.last_page_change = time.time()
         self._flight_auto_active = False

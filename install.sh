@@ -2,7 +2,7 @@
 # ==============================================================================
 #  homeserver_2026 - Low-RAM Linux Home Server Installer
 #  Installs (lean profile, default): AdGuard Home (DNS ad-blocker), Tailscale VPN,
-#            UFW firewall, 6-slide Wall Dashboard + Phone Remote PWA + X11 autostart,
+#            UFW firewall, 5-slide Wall Dashboard + Phone Remote PWA + X11 autostart,
 #            Hardened Telegram Bot + OpenCV USB Security Cam + AI Assistant,
 #            SSH/sudo Auth Alerts, AI Auto-Healer, Health Watchdog,
 #            Config Backup, Safe Updater, Disk & Server Optimizers,
@@ -116,7 +116,7 @@ if ask_yes "[3/8] Install Tailscale VPN (secure remote access from anywhere)?"; 
     echo "  -> Tailscale installed! Run 'sudo tailscale up' to link your device."
 fi
 
-if ask_yes "[4/8] Install 6-Slide Fullscreen Wall Dashboard, Phone Remote & X11 Autostart?"; then
+if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 Autostart?"; then
     install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
     install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"

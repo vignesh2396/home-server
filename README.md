@@ -31,15 +31,14 @@ This branch (`dev/lean-profile`) ships the **lean profile**: only the core featu
 | **Tailscale VPN** | Secure access to your server from anywhere, no router port-forwarding |
 | **UFW Firewall** | Locked down to only the ports the suite needs |
 
-### Wall Dashboard (X11 fullscreen, 6 slides)
+### Wall Dashboard (X11 fullscreen, 5 slides)
 | Slide | What it shows |
 | :---: | :--- |
-| **1. Main** | Clock, live weather + icon, upcoming event reminder, online photo, news ticker |
+| **1. Main** | Clock, live weather + icon, unified upcoming list (events · festivals · reminders), thought of the day, online photo, news ticker |
 | **2. Weather** | 12-hour forecast & rain-chance chart, 5-day outlook, sunrise/sunset, moon phase, AQI |
-| **3. System Health** | CPU/RAM/disk gauges, load, bandwidth, pings, service chips, security-cam status, AdGuard stats, 0-100 health score |
-| **4. Money & Quotes** | Currency exchange rates, day/astronomy info, thought of the day, upcoming events |
-| **5. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
-| **6. Flight Radar** | 10 km overhead radar around home; auto-pops up when a plane is nearby; `[M]` toggles the route map |
+| **3. System Health** | CPU/RAM/disk gauges (auto-detected hardware: CPU model, cores, OS, kernel, total/available RAM), load, bandwidth, pings, service chips, security-cam status, AdGuard stats, 0-100 health score |
+| **4. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
+| **5. Flight Radar** | Overhead radar around home (5/10/25/50/100 km, `[+/-]` zoom); auto-pops up when a plane is nearby; `[M]` toggles the route map |
 
 Plus: **news ticker**, **themes & night mode**, **festival celebration engine** (fireworks, snow, diya sparks...), **Phone Remote PWA** (`:8765`) and the **dashboard control API**.
 
@@ -78,6 +77,7 @@ These are **kept in the repository** but are **not installed or enabled** by `in
 | **Cockpit** admin HUD (`:9090`) | installed via apt only when chosen manually |
 | **USB auto-mount** | `scripts/auto_usb_mount.sh`, `udev/99-auto-usb-mount.rules` |
 | **Server Photos slide** (photo frame) | `dashboard/newdash25.py` (page 6 code) |
+| **Money & Quotes slide** (currency/day/astronomy) | `dashboard/newdash25.py` (page 3 code) |
 | **Night clock-only screen, proactive alerts, shortcut hints, banners overlay, IoT integrations** | inside the dashboard/bot code |
 | **Projector Cinema** (`:8096`, web UI, phone remote, 4K clarity engine) and its `/cinema` bot commands | `cinema/vickyhome-cinema.py`, `systemd/vickyhome-cinema.service`, `config/vickyhome-cinema.conf.example` |
 
@@ -121,7 +121,7 @@ The 8 installer steps are:
 1. Base system & Python packages (tk, PIL, OpenCV, ffmpeg, fswebcam, v4l-utils...)
 2. AdGuard Home
 3. Tailscale
-4. Wall dashboard (6 slides) + X11 autostart entry
+4. Wall dashboard (5 slides) + X11 autostart entry
 5. Telegram bot + security camera + SSH/sudo alerts + webcam udev fix
 6. AI auto-healer
 7. Health watchdog + config backup
@@ -419,7 +419,7 @@ Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom
 | Service | Port / Protocol | Purpose |
 | :--- | :---: | :--- |
 | AdGuard Home | `53/udp,tcp` & `:8081` (`:3000` first run) | Network-wide DNS ad blocking |
-| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 6-slide wall display + mobile control panel |
+| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 5-slide wall display + mobile control panel |
 | SSH | `22/tcp` | Remote shell (UFW opens this first to avoid lockout) |
 | Tailscale VPN | `tailscale0` interface | Encrypted remote access from anywhere |
 | UFW Firewall | - | Only the ports above are opened |
@@ -436,7 +436,7 @@ homeserver_2026/
 ├── README.md                         # This guide
 ├── requirements.txt                  # Python dependencies
 ├── dashboard/
-│   ├── newdash25.py                  # 6-slide wall dashboard + :8765 Phone Remote/API
+│   ├── newdash25.py                  # 5-slide wall dashboard + :8765 Phone Remote/API
 │   ├── vickyhome_media.py            # Shared gallery sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) + RSS ticker parser
 │   ├── start_dashboard.sh            # Single-instance launcher with crash guard
 │   ├── dashboard.desktop.example     # X11 autostart entry

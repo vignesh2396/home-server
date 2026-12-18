@@ -125,6 +125,7 @@ BOT_COMMANDS = [
     {"command": "snapshot", "description": "Instant photo from auto-detected webcam (security overlay)"},
     {"command": "snap", "description": "Take a live photo from auto-detected webcam"},
     {"command": "flights", "description": "Live planes within 10 km of Chennai"},
+    {"command": "radar", "description": "Flight radar range (5/10/25/50/100 km or in/out)"},
     {"command": "recap", "description": "Today's 10 km Chennai flight recap"},
     {"command": "sky", "description": "Local sky, ISS overhead & ISRO Sriharikota"},
     {"command": "briefing", "description": "Local weather, health & AdGuard summary"},
@@ -1615,7 +1616,8 @@ def cmd_help(_cfg):
         "/banner <text|clear> - Show banner (!prefix = urgent red)\n"
         "/brightness <20-100> - Adjust wall screen brightness\n"
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
-        "/night <on|off|toggle> - Minimal Night Clock screen\n\n"
+        "/night <on|off|toggle> - Minimal Night Clock screen\n"
+        "/radar [5|10|25|50|100|in|out] - Flight radar range & zoom\n\n"
         "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
@@ -1789,8 +1791,36 @@ def cmd_slide(cfg, arg):
         return f"Dashboard error: {err}" if err else res.get("status", "Toggled rotation")
     if tok in SLIDE_ALIASES:
         res, err = dash_api(cfg, "/api/page", method="POST", payload={"page": SLIDE_ALIASES[tok]})
-        return f"Dashboard error: {err}" if err else res.get("status", "Switched slide")
+        if err:
+            return f"Dashboard error: {err}"
+        if isinstance(res, dict) and res.get("error"):
+            return res["error"]
+        return res.get("status", "Switched slide") if isinstance(res, dict) else "Switched slide"
     return "Unknown slide. Use 1-6, main, weather, system, money, sky, flight, next, prev, play, or pause."
+
+
+def cmd_radar(cfg, arg):
+    a = (arg or "").strip().lower()
+    if a in ("in", "+", "zoom in", "zoom_in"):
+        payload = {"step": 1}
+    elif a in ("out", "-", "zoom out", "zoom_out"):
+        payload = {"step": -1}
+    elif a:
+        try:
+            payload = {"km": float(a)}
+        except ValueError:
+            return "Usage: /radar [5|10|25|50|100] | in | out"
+    else:
+        st, err = dash_api(cfg, "/api/flights", method="GET")
+        if err:
+            return f"Dashboard error: {err}"
+        return f"Radar range: {st.get('radius_km', '--')} km\nUse /radar 5 | 10 | 25 | 50 | 100 | in | out"
+    res, err = dash_api(cfg, "/api/flights/radius", method="POST", payload=payload)
+    if err:
+        return f"Dashboard error: {err}"
+    if isinstance(res, dict) and res.get("error"):
+        return res["error"]
+    return res.get("status", "Radar updated") if isinstance(res, dict) else "Radar updated"
 
 
 def cmd_theme(cfg, arg):
@@ -1939,10 +1969,9 @@ def build_dash_keyboard():
                 {"text": "Main", "callback_data": "dash:p0"},
                 {"text": "Weather", "callback_data": "dash:p1"},
                 {"text": "System", "callback_data": "dash:p2"},
-                {"text": "Money", "callback_data": "dash:p3"},
+                {"text": "Sky", "callback_data": "dash:p4"},
             ],
             [
-                {"text": "Sky", "callback_data": "dash:p4"},
                 {"text": "Radar", "callback_data": "dash:p5"},
                 {"text": "Night Clock", "callback_data": "dash:night"},
                 {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
@@ -3774,6 +3803,8 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_night(cfg, rest)
     elif head == "/technews":
         reply = cmd_technews(cfg, rest)
+    elif head == "/radar":
+        reply = cmd_radar(cfg, rest)
     elif head == "/cinema":
         reply = "Projector Cinema is not part of this lean profile (archived, not installed)."
     elif head == "/ai":
