@@ -1,37 +1,50 @@
 #!/bin/bash
 # ==============================================================================
-#  homeserver_2026 - Lean Profile Low-RAM Linux Home Server Installer
-#  Installs: AdGuard Home (DNS ad-blocker), Tailscale VPN, UFW firewall,
-#            6-slide Wall Dashboard + Phone Remote PWA + X11 autostart,
+#  homeserver_2026 - Low-RAM Linux Home Server Installer
+#  Installs (lean profile, default): AdGuard Home (DNS ad-blocker), Tailscale VPN,
+#            UFW firewall, 6-slide Wall Dashboard + Phone Remote PWA + X11 autostart,
 #            Hardened Telegram Bot + OpenCV USB Security Cam + AI Assistant,
 #            SSH/sudo Auth Alerts, AI Auto-Healer, Health Watchdog,
 #            Config Backup, Safe Updater, Disk & Server Optimizers,
 #            Webcam USB power udev fix.
-#  Archived features (files stay in repo, NOT installed): FileBrowser,
-#            Copyparty, Samba, Cockpit, USB auto-mount, Projector Cinema,
-#            Server Photos slide, Night Clock slide.
+#  --profile full additionally re-enables the archived components: FileBrowser,
+#            Copyparty, Samba, Cockpit, USB auto-mount, Projector Cinema and the
+#            Server Photos slide. (The Telegram bot UI stays lean in both profiles.)
 #  Tested on Debian / Ubuntu / Raspberry Pi OS (i386, amd64, armhf, arm64).
 # ==============================================================================
 
 set -euo pipefail
 
+PROFILE="lean"
 AUTO_ALL=0
 ALLOW_WSL=0
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --all|-y) AUTO_ALL=1 ;;
         --allow-wsl) ALLOW_WSL=1 ;;
+        --profile)
+            PROFILE="${2:-}"
+            shift || true
+            case "$PROFILE" in
+                lean|full) ;;
+                *) echo "Invalid --profile value: '${PROFILE}' (use lean or full)"; exit 2 ;;
+            esac
+            ;;
         -h|--help)
-            echo "Usage: sudo bash install.sh [--all] [--allow-wsl]"
-            echo "  --all        Answer yes to all optional components (unattended)"
-            echo "  --allow-wsl  Continue inside WSL (testing only; host features are limited)"
+            echo "Usage: sudo bash install.sh [--profile lean|full] [--all] [--allow-wsl]"
+            echo "  --profile lean  Core home server (default): dashboard, bot, security cam, healer, watchdog"
+            echo "  --profile full  Also re-enable archived extras: FileBrowser, Copyparty, Samba,"
+            echo "                  Cockpit, USB auto-mount, Projector Cinema, Server Photos slide"
+            echo "  --all           Answer yes to all optional components (unattended)"
+            echo "  --allow-wsl     Continue inside WSL (testing only; host features are limited)"
             exit 0
             ;;
         *)
-            echo "Unknown option: ${arg} (use --help)"
+            echo "Unknown option: ${1} (use --help)"
             exit 2
             ;;
     esac
+    shift
 done
 
 if [ "${EUID}" -ne 0 ]; then
@@ -71,7 +84,7 @@ ask_yes() {
 }
 
 echo "============================================================"
-echo "  homeserver_2026 Lean Profile Installer"
+echo "  homeserver_2026 Installer (profile: ${PROFILE})"
 echo "  Target Desktop User: ${TARGET_USER} (${TARGET_HOME})"
 echo "============================================================"
 echo ""
@@ -201,14 +214,141 @@ if ask_yes "[8/8] Configure UFW Firewall rules (keeps SSH 22 open)?"; then
     ufw allow 8081/tcp comment 'AdGuard Home Admin UI'
     ufw allow 8765/tcp comment 'Wall Dashboard Phone Remote'
     ufw allow in on tailscale0 comment 'Tailscale Private VPN' || true
+    if [ "$PROFILE" = "full" ]; then
+        ufw allow 8080/tcp comment 'FileBrowser'
+        ufw allow 3923/tcp comment 'Copyparty'
+        ufw allow 445/tcp comment 'Samba SMB'
+        ufw allow 139/tcp comment 'Samba NetBIOS'
+        ufw allow 9090/tcp comment 'Cockpit HUD'
+        ufw allow 8096/tcp comment 'Projector Cinema'
+    fi
     ufw --force enable
-    echo "  -> UFW firewall active (lean ports only)."
+    echo "  -> UFW firewall active (${PROFILE} profile ports)."
+fi
+
+if [ "$PROFILE" = "full" ]; then
+    echo ""
+    echo "============================================================"
+    echo "  Full Profile - re-enabling archived components"
+    echo "============================================================"
+
+    mkdir -p /home/shared
+    chown "${TARGET_USER}:${TARGET_USER}" /home/shared 2>/dev/null || true
+    chmod 0775 /home/shared
+
+    if ask_yes "[full 1/7] Install FileBrowser web file manager (:8080)?"; then
+        if [ ! -x /usr/local/bin/filebrowser ]; then
+            fb_arch="amd64"
+            case "$(uname -m)" in
+                aarch64|arm64) fb_arch="arm64" ;;
+                armv7l|armv6l) fb_arch="armv7" ;;
+                i386|i686) fb_arch="386" ;;
+            esac
+            fb_tmp="$(mktemp -d)"
+            if curl -fsSL -o "${fb_tmp}/fb.tar.gz" \
+                "https://github.com/filebrowser/filebrowser/releases/latest/download/linux-${fb_arch}-filebrowser.tar.gz"; then
+                tar -xzf "${fb_tmp}/fb.tar.gz" -C "$fb_tmp" filebrowser
+                install -m 0755 "${fb_tmp}/filebrowser" /usr/local/bin/filebrowser
+                echo "  -> FileBrowser binary installed."
+            else
+                echo "  ! Could not download FileBrowser - install it manually to /usr/local/bin/filebrowser."
+            fi
+            rm -rf "$fb_tmp"
+        fi
+        if [ -x /usr/local/bin/filebrowser ]; then
+            install -m 0644 "${REPO_DIR}/systemd/filebrowser.service" /etc/systemd/system/filebrowser.service
+            systemctl daemon-reload
+            systemctl enable --now filebrowser.service || true
+            echo "  -> FileBrowser on :8080 (initial admin credentials: journalctl -u filebrowser)."
+        fi
+    fi
+
+    if ask_yes "[full 2/7] Install Copyparty drag-and-drop uploader (:3923)?"; then
+        if [ ! -f /usr/local/bin/copyparty-sfx.py ]; then
+            if curl -fsSL -o /usr/local/bin/copyparty-sfx.py \
+                "https://github.com/9001/copyparty/releases/latest/download/copyparty-sfx.py"; then
+                chmod 0755 /usr/local/bin/copyparty-sfx.py
+            else
+                rm -f /usr/local/bin/copyparty-sfx.py
+                echo "  ! Could not download Copyparty."
+            fi
+        fi
+        mkdir -p /var/lib/copyparty
+        if [ ! -f /etc/default/copyparty ]; then
+            cp "${REPO_DIR}/config/copyparty.env.example" /etc/default/copyparty
+            chmod 0600 /etc/default/copyparty
+            echo "  -> Edit /etc/default/copyparty (CP_ACCT=admin:yourpassword)."
+        fi
+        install -m 0644 "${REPO_DIR}/systemd/copyparty.service" /etc/systemd/system/copyparty.service
+        systemctl daemon-reload
+        systemctl enable --now copyparty.service || true
+        echo "  -> Copyparty enabled on :3923."
+    fi
+
+    if ask_yes "[full 3/7] Install Samba LAN file share (SMB + recycle bin)?"; then
+        apt-get install -y --no-install-recommends samba
+        if [ -f /etc/samba/smb.conf ] && [ ! -f /etc/samba/smb.conf.orig ]; then
+            cp -a /etc/samba/smb.conf /etc/samba/smb.conf.orig
+        fi
+        cp "${REPO_DIR}/config/smb.conf.example" /etc/samba/smb.conf
+        testparm -s >/dev/null 2>&1 || true
+        systemctl enable --now smbd nmbd || true
+        echo "  -> Samba share: \\\\<server-ip>\\shared -> /home/shared."
+    fi
+
+    if ask_yes "[full 4/7] Install Cockpit admin HUD (:9090)?"; then
+        apt-get install -y --no-install-recommends cockpit
+        systemctl enable --now cockpit.socket || true
+        echo "  -> Cockpit at https://<server-ip>:9090 (log in as ${TARGET_USER})."
+    fi
+
+    if ask_yes "[full 5/7] Install USB auto-mount (drives appear in /home/shared/USB-Drive)?"; then
+        install -m 0755 "${REPO_DIR}/scripts/auto_usb_mount.sh" /usr/local/bin/auto_usb_mount.sh
+        install -m 0644 "${REPO_DIR}/udev/99-auto-usb-mount.rules" /etc/udev/rules.d/99-auto-usb-mount.rules
+        udevadm control --reload-rules || true
+        echo "  -> Plug in any formatted USB drive and it mounts automatically."
+    fi
+
+    if ask_yes "[full 6/7] Install Projector Cinema (:8096)?"; then
+        install -m 0755 "${REPO_DIR}/cinema/vickyhome-cinema.py" /usr/local/bin/vickyhome-cinema.py
+        if [ ! -f /etc/vickyhome-cinema.conf ]; then
+            cp "${REPO_DIR}/config/vickyhome-cinema.conf.example" /etc/vickyhome-cinema.conf
+            chmod 0640 /etc/vickyhome-cinema.conf
+            echo "  -> Edit /etc/vickyhome-cinema.conf (DASH_TOKEN = your dashboard token)."
+        fi
+        install -m 0644 "${REPO_DIR}/systemd/vickyhome-cinema.service" /etc/systemd/system/vickyhome-cinema.service
+        systemctl daemon-reload
+        systemctl enable --now vickyhome-cinema.service || true
+        echo "  -> Cinema at http://<server-ip>:8096 (bot /cinema command stays archived in this build)."
+    fi
+
+    if ask_yes "[full 7/7] Enable the archived Server Photos slide in the dashboard?"; then
+        mkdir -p "${TARGET_HOME}/slides_local"
+        chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/slides_local" 2>/dev/null || true
+        python3 - "${TARGET_HOME}/dashboard_config.json" <<'PYCFG' || true
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+except Exception:
+    sys.exit(0)
+pages = cfg.setdefault("pages_enabled", ["main", "weather", "system", "money", "sky", "flight"])
+if "photos" not in pages:
+    pages.append("photos")
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2, ensure_ascii=False)
+print("  -> 'photos' added to pages_enabled.")
+PYCFG
+        chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/dashboard_config.json" 2>/dev/null || true
+        echo "  -> Drop images into ${TARGET_HOME}/slides_local and restart the dashboard to show slide 7."
+    fi
 fi
 
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "============================================================"
-echo "  Installation Complete! (Lean Profile)"
+echo "  Installation Complete! (${PROFILE} profile)"
 echo "============================================================"
 echo "  AdGuard Setup : http://${SERVER_IP:-<server-ip>}:3000  (set Admin UI to :8081)"
 echo "  AdGuard UI    : http://${SERVER_IP:-<server-ip>}:8081"
@@ -223,6 +363,12 @@ echo "   5. Optional AI: edit /etc/vickyhome-ai-healer.conf (GEMINI_MODEL=gemini
 echo "   6. Run 'sudo tailscale up' for remote access from your phone anywhere."
 echo "   7. Reboot or run '${TARGET_HOME}/start_dashboard.sh &' (autostarts fullscreen on X11 login)."
 echo ""
-echo "  Archived features (FileBrowser, Copyparty, Samba, Cockpit, USB auto-mount,"
-echo "  Projector Cinema, Server Photos) stay in the repo but were intentionally NOT installed."
+if [ "$PROFILE" = "lean" ]; then
+    echo "  Archived features (FileBrowser, Copyparty, Samba, Cockpit, USB auto-mount,"
+    echo "  Projector Cinema, Server Photos) were NOT installed."
+    echo "  Re-enable them later with: sudo bash install.sh --profile full"
+else
+    echo "  Full profile: archived services were offered above."
+    echo "  Note: the Telegram bot UI stays lean (no cinema buttons)."
+fi
 echo "============================================================"

@@ -112,6 +112,12 @@ The only dirty entry is the untracked `features.txt` (user notes, intentionally 
 | 14 | Packaging: `.deb` build or Ansible playbook | medium | M | Verify in a fresh container |
 | 15 | Full web settings UI for all configs | high UX | M | Validation + secret masking already exist |
 
+Done so far from this table: **#2 installer profiles** - `install.sh --profile full` re-offers FileBrowser,
+Copyparty, Samba, Cockpit, USB auto-mount, Projector Cinema and the Server Photos slide (UFW ports
+included). The Telegram bot UI intentionally stays lean in both profiles.
+Not yet done (deliberately deferred): **#1 modularization** - a 5.9k-line refactor should be its own
+carefully-verified step, not bundled with feature work.
+
 ## G. Edge cases & error handling to anticipate
 
 - **News digest**: HTML error pages instead of feeds (0 items - safe), dates without timezone,

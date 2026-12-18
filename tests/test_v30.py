@@ -124,9 +124,12 @@ class TestSyntaxAndBMP(unittest.TestCase):
 
     def test_lean_profile_installer_and_scripts(self):
         installer = (REPO_ROOT / "install.sh").read_text(encoding="utf-8")
-        # Lean profile: archived components are never installed/enabled by the installer
-        for archived in ("filebrowser.service", "copyparty.service", "vickyhome-cinema.service", "smbd", "cockpit", "auto_usb_mount"):
-            self.assertNotIn(archived, installer)
+        # Default profile is lean; archived components are only installed behind --profile full
+        self.assertIn('PROFILE="lean"', installer)
+        full_idx = installer.index('if [ "$PROFILE" = "full" ]; then')
+        for archived in ("filebrowser.service", "copyparty.service", "vickyhome-cinema.py", "smbd", "cockpit", "auto_usb_mount"):
+            self.assertIn(archived, installer)
+            self.assertGreater(installer.index(archived), full_idx)
         for required in (
             "AdGuardHome",
             "tailscaled",
@@ -135,6 +138,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             "install_ai_healer.sh",
             "99-usb-webcam-power.rules",
             "--allow-wsl",
+            "--profile",
         ):
             self.assertIn(required, installer)
 

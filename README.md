@@ -66,7 +66,9 @@ Installer (`install.sh`), health watchdog timer, config backups, safe updater wi
 
 ## 2. Archived Features
 
-These are **kept in the repository** but are **not installed or enabled** by `install.sh` in the lean profile. They are also hidden from the bot menus, dashboard slides and remote UI.
+These are **kept in the repository** but are **not installed or enabled** by `install.sh` in the lean profile (the default). They are also hidden from the bot menus, dashboard slides and remote UI.
+
+> To re-enable them on a machine, run the installer again with `sudo bash install.sh --profile full` - it offers each archived component individually. The Telegram bot UI stays lean in both profiles.
 
 | Archived feature | Where the code lives |
 | :--- | :--- |
@@ -109,6 +111,9 @@ cd homeserver_2026
 sudo bash install.sh          # interactive: asks yes/no for each of the 8 steps
 # or install everything without questions:
 sudo bash install.sh --all
+# or also re-enable the archived components (FileBrowser, Copyparty, Samba,
+# Cockpit, USB auto-mount, Projector Cinema, Server Photos slide):
+sudo bash install.sh --profile full
 ```
 
 The 8 installer steps are:
