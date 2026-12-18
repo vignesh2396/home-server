@@ -2563,24 +2563,151 @@ def _compose_server_photo(path, w, h):
     canvas.paste(fg, (ox, oy))
     return canvas, src.size
 
+PHOTO_HEADERS = {"User-Agent": "Mozilla/5.0"}
+# Bing serves a different daily wallpaper per market - rotate through all of them.
+PHOTO_BING_MARKETS = ["en-IN", "en-US", "ja-JP", "en-GB", "de-DE", "fr-FR", "es-ES", "pt-BR", "zh-CN", "en-AU"]
+# Gallery source rotation on the Main slide (wallpaper, art, encyclopedic, space, random).
+PHOTO_SOURCE_CYCLE = ["bing", "wallhaven", "wikimedia", "nasa", "picsum"]
+NASA_PHOTO_TOPICS = ["nebula", "galaxy", "astronaut", "earth from space", "mars", "saturn", "aurora", "satellite"]
+_PHOTO_BING_STATE = {"market_idx": 0, "seen": set()}
+
+
+def _save_fit_jpeg(raw_bytes, dst_path, img_width, img_height):
+    img = Image.open(BytesIO(raw_bytes))
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    img = ImageOps.fit(img, (img_width, img_height), method=RESAMPLE_MODE)
+    tmp_p = dst_path + ".tmp"
+    img.save(tmp_p, "JPEG", quality=84, optimize=True)
+    os.replace(tmp_p, dst_path)
+
+
+def _save_photo_bytes(raw_bytes, prefix, img_width, img_height):
+    dst = os.path.join(IMG_CACHE_DIR, f"{prefix}_{int(time.time())}_{random.randint(100, 999)}.jpg")
+    _save_fit_jpeg(raw_bytes, dst, img_width, img_height)
+    return True
+
+
+def fetch_bing_photo(img_width, img_height):
+    """Bing daily wallpaper, rotating through all configured markets."""
+    mkt = PHOTO_BING_MARKETS[_PHOTO_BING_STATE["market_idx"] % len(PHOTO_BING_MARKETS)]
+    _PHOTO_BING_STATE["market_idx"] += 1
+    bing_api = f"https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={mkt}"
+    rb = HTTP_SESSION.get(bing_api, timeout=(5, 10), headers=PHOTO_HEADERS)
+    if rb.status_code != 200:
+        return False
+    existing = {os.path.basename(f) for f in glob.glob(f"{IMG_CACHE_DIR}/*.jpg")}
+    for item in rb.json().get("images", []):
+        urlbase = item.get("urlbase", "")
+        sd = item.get("startdate", str(int(time.time())))
+        h_tag = str(abs(hash(urlbase)) % 100000)
+        fname = f"bing_{sd}_{h_tag}.jpg"
+        if fname in existing or fname in _PHOTO_BING_STATE["seen"]:
+            continue
+        ri = HTTP_SESSION.get("https://www.bing.com" + item["url"], timeout=(6, 12), headers=PHOTO_HEADERS)
+        if ri.status_code == 200 and len(ri.content) > 4096:
+            _save_fit_jpeg(ri.content, os.path.join(IMG_CACHE_DIR, fname), img_width, img_height)
+            _PHOTO_BING_STATE["seen"].add(fname)
+            if len(_PHOTO_BING_STATE["seen"]) > 120:
+                _PHOTO_BING_STATE["seen"].clear()
+            return True
+    return False
+
+
+def fetch_wallhaven_photo(img_width, img_height):
+    """Random SFW wallpaper from Wallhaven (no API key needed for general search)."""
+    r = HTTP_SESSION.get(
+        "https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=100&ratios=16x9",
+        timeout=(5, 12), headers=PHOTO_HEADERS,
+    )
+    if r.status_code != 200:
+        return False
+    data = r.json().get("data") or []
+    if not data:
+        return False
+    ri = HTTP_SESSION.get(data[0]["path"], timeout=(6, 15), headers=PHOTO_HEADERS)
+    if ri.status_code == 200 and len(ri.content) > 4096:
+        return _save_photo_bytes(ri.content, "wallhaven", img_width, img_height)
+    return False
+
+
+def fetch_wikimedia_photo(img_width, img_height):
+    """Wikimedia 'picture of the day' (featured feed REST API, no key)."""
+    day = time.strftime("%Y/%m/%d")
+    r = HTTP_SESSION.get(
+        f"https://api.wikimedia.org/feed/v1/wikipedia/en/featured/{day}",
+        timeout=(5, 10), headers=PHOTO_HEADERS,
+    )
+    if r.status_code != 200:
+        return False
+    img = r.json().get("image") or {}
+    src = (img.get("thumbnail") or {}).get("source") or (img.get("image") or {}).get("source")
+    if not src:
+        return False
+    ri = HTTP_SESSION.get(src, timeout=(6, 15), headers=PHOTO_HEADERS)
+    if ri.status_code == 200 and len(ri.content) > 4096:
+        return _save_photo_bytes(ri.content, "wiki", img_width, img_height)
+    return False
+
+
+def fetch_nasa_photo(img_width, img_height):
+    """NASA image library (no API key): random space topic."""
+    q = urllib.parse.quote(random.choice(NASA_PHOTO_TOPICS))
+    r = HTTP_SESSION.get(
+        f"https://images-api.nasa.gov/search?q={q}&media_type=image&page_size=10",
+        timeout=(5, 10), headers=PHOTO_HEADERS,
+    )
+    if r.status_code != 200:
+        return False
+    items = (r.json().get("collection") or {}).get("items") or []
+    random.shuffle(items)
+    for it in items[:5]:
+        links = it.get("links") or []
+        href = links[0].get("href") if links else ""
+        if not href:
+            continue
+        ri = HTTP_SESSION.get(href, timeout=(6, 15), headers=PHOTO_HEADERS)
+        if ri.status_code == 200 and len(ri.content) > 4096:
+            return _save_photo_bytes(ri.content, "nasa", img_width, img_height)
+    return False
+
+
+def fetch_picsum_photo(img_width, img_height):
+    rand_id = random.randint(1000, 9999999)
+    r = HTTP_SESSION.get(
+        f"https://picsum.photos/{img_width}/{img_height}?random={rand_id}",
+        timeout=(5, 12), headers=PHOTO_HEADERS, allow_redirects=True,
+    )
+    if r.status_code == 200 and len(r.content) > 4096:
+        dst = os.path.join(IMG_CACHE_DIR, f"fresh_{int(time.time())}_{rand_id}.jpg")
+        _save_fit_jpeg(r.content, dst, img_width, img_height)
+        return True
+    return False
+
+
+def fetch_online_photo(source, img_width, img_height):
+    """Download one fresh gallery photo from the given source. Returns True on success."""
+    fetchers = {
+        "bing": fetch_bing_photo,
+        "wallhaven": fetch_wallhaven_photo,
+        "wikimedia": fetch_wikimedia_photo,
+        "nasa": fetch_nasa_photo,
+        "picsum": fetch_picsum_photo,
+    }
+    fn = fetchers.get(source)
+    if fn is None:
+        return False
+    try:
+        return fn(img_width, img_height)
+    except Exception as fe:
+        log_net_error(f"photo_{source}", f"{source} photo fetch error: {fe}")
+        return False
+
+
 def photo_manager_worker(img_width, img_height):
-    headers = {"User-Agent": "Mozilla/5.0"}
-    picsum_url = f"https://picsum.photos/{img_width}/{img_height}"
-    bing_markets = ["en-IN", "en-US", "ja-JP", "en-GB"]
-    market_idx = 0
     backoff = 15
     last_rotate_ts = 0.0
-    seen_bing = set()
-    fetch_toggle = 0
-
-    def _save_fit_jpeg(raw_bytes, dst_path):
-        img = Image.open(BytesIO(raw_bytes))
-        if img.mode != "RGB":
-            img = img.convert("RGB")
-        img = ImageOps.fit(img, (img_width, img_height), method=RESAMPLE_MODE)
-        tmp_p = dst_path + ".tmp"
-        img.save(tmp_p, "JPEG", quality=84, optimize=True)
-        os.replace(tmp_p, dst_path)
+    source_idx = 0
 
     while True:
         sleep_sec = 45
@@ -2589,7 +2716,7 @@ def photo_manager_worker(img_width, img_height):
             files = sorted(glob.glob(f"{IMG_CACHE_DIR}/*.jpg"), key=os.path.getmtime)
             max_cache = max(8, int(CONFIG["slideshow"].get("max_cached_files", 12)))
 
-            # Expire stale images older than 3 days so old Bing photos never get stuck
+            # Expire stale images older than 3 days so old photos never get stuck
             for fpath in list(files):
                 try:
                     if len(files) > 3 and (now_ts - os.path.getmtime(fpath)) > 3 * 86400:
@@ -2609,44 +2736,12 @@ def photo_manager_worker(img_width, img_height):
             need_fresh = (len(files) < max_cache) or ((now_ts - last_rotate_ts) >= 90)
             if need_fresh:
                 downloaded = False
-                prefer_picsum = (len(files) >= 4 and (fetch_toggle % 2 == 1))
-                fetch_toggle += 1
-
-                if not prefer_picsum:
-                    try:
-                        mkt = bing_markets[market_idx % len(bing_markets)]
-                        market_idx += 1
-                        bing_api = f"https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={mkt}"
-                        rb = HTTP_SESSION.get(bing_api, timeout=(5, 10), headers=headers)
-                        if rb.status_code == 200:
-                            existing = {os.path.basename(f) for f in files}
-                            for item in rb.json().get("images", []):
-                                urlbase = item.get("urlbase", "")
-                                sd = item.get("startdate", str(int(now_ts)))
-                                h_tag = str(abs(hash(urlbase)) % 100000)
-                                fname = f"bing_{sd}_{h_tag}.jpg"
-                                if fname in existing or fname in seen_bing:
-                                    continue
-                                img_url = "https://www.bing.com" + item["url"]
-                                ri = HTTP_SESSION.get(img_url, timeout=(6, 12), headers=headers)
-                                if ri.status_code == 200 and len(ri.content) > 4096:
-                                    dst = os.path.join(IMG_CACHE_DIR, fname)
-                                    _save_fit_jpeg(ri.content, dst)
-                                    seen_bing.add(fname)
-                                    if len(seen_bing) > 120:
-                                        seen_bing.clear()
-                                    downloaded = True
-                                    break
-                    except Exception as be:
-                        log_net_error("bing_photo", f"Bing photo fetch error: {be}")
-
-                if not downloaded:
-                    rand_id = random.randint(1000, 9999999)
-                    r = HTTP_SESSION.get(f"{picsum_url}?random={rand_id}", timeout=(5, 12), headers=headers, allow_redirects=True)
-                    if r.status_code == 200 and len(r.content) > 4096:
-                        dst = os.path.join(IMG_CACHE_DIR, f"fresh_{int(now_ts)}_{rand_id}.jpg")
-                        _save_fit_jpeg(r.content, dst)
+                for _attempt in range(len(PHOTO_SOURCE_CYCLE)):
+                    src = PHOTO_SOURCE_CYCLE[source_idx % len(PHOTO_SOURCE_CYCLE)]
+                    source_idx += 1
+                    if fetch_online_photo(src, img_width, img_height):
                         downloaded = True
+                        break
 
                 if downloaded:
                     last_rotate_ts = time.time()

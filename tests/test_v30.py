@@ -341,6 +341,16 @@ class TestFullStackV19(unittest.TestCase):
         self.assertLess(bad_score, 40)
         self.assertEqual(bad_grade, "CRITICAL")
 
+    def test_photo_gallery_sources(self):
+        # Main-slide gallery rotates through multiple keyless image sources
+        self.assertEqual(self.dash.PHOTO_SOURCE_CYCLE, ["bing", "wallhaven", "wikimedia", "nasa", "picsum"])
+        self.assertGreaterEqual(len(self.dash.PHOTO_BING_MARKETS), 8)
+        for region in ("en-IN", "en-US", "de-DE", "fr-FR", "zh-CN"):
+            self.assertIn(region, self.dash.PHOTO_BING_MARKETS)
+        self.assertTrue(self.dash.NASA_PHOTO_TOPICS)
+        # Unknown sources are rejected without touching the network
+        self.assertFalse(self.dash.fetch_online_photo("no-such-source", 1024, 462))
+
     def test_remote_pwa_events_config_and_logs(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._req("/api/status", token="WRONG_TOKEN")
