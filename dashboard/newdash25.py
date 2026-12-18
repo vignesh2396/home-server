@@ -246,9 +246,82 @@ def save_config_atomic(cfg_obj=None):
             return False
 
 
+def validate_config(cfg):
+    """Warn about invalid dashboard config values and repair what is safe. Returns the issue list."""
+    issues = []
+
+    def warn(msg):
+        issues.append(msg)
+        log_msg(f"Config warning: {msg}")
+
+    if "pages_enabled" in cfg:
+        pages = cfg.get("pages_enabled")
+        if not isinstance(pages, list):
+            warn("pages_enabled must be a list - using the lean default")
+            cfg["pages_enabled"] = list(LEAN_PAGE_KEYS)
+        else:
+            bad = [p for p in pages if p not in VALID_PAGE_KEYS]
+            if bad:
+                warn(f"pages_enabled has unknown slides {bad} - removed")
+                cfg["pages_enabled"] = [p for p in pages if p in VALID_PAGE_KEYS]
+
+    pc = cfg.get("phone_control")
+    if isinstance(pc, dict):
+        try:
+            port = int(pc.get("port", 8765))
+            if not 1 <= port <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            warn(f"phone_control.port {pc.get('port')!r} is invalid - using 8765")
+            pc["port"] = 8765
+        token = str(pc.get("token", ""))
+        if not token or token == "CHANGE_ME_TOKEN":
+            warn("phone_control.token is empty or still CHANGE_ME_TOKEN - set a long random secret")
+    elif pc is not None:
+        warn("phone_control must be an object - using the default")
+        cfg["phone_control"] = copy.deepcopy(DEFAULT_CONFIG["phone_control"])
+
+    sl = cfg.get("slideshow")
+    if isinstance(sl, dict):
+        for key, default in (("interval_seconds", 15), ("max_cached_files", 10), ("crossfade_steps", 8)):
+            try:
+                if float(sl.get(key, default)) <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                warn(f"slideshow.{key} {sl.get(key)!r} is invalid - using {default}")
+                sl[key] = default
+
+    news = cfg.get("news")
+    if isinstance(news, dict):
+        try:
+            if float(news.get("read_time_seconds", 10)) <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            warn(f"news.read_time_seconds {news.get('read_time_seconds')!r} is invalid - using 10")
+            news["read_time_seconds"] = 10
+        feeds = news.get("feeds")
+        if isinstance(feeds, dict):
+            for label, url in list(feeds.items()):
+                if not (isinstance(url, str) and url.startswith(("http://", "https://"))):
+                    warn(f"news.feeds[{label}] is not an http(s) URL - removed")
+                    del feeds[label]
+        elif feeds is not None:
+            warn("news.feeds must be an object LABEL -> RSS URL - ignored")
+            news["feeds"] = {}
+
+    for key in ("latitude", "longitude"):
+        try:
+            float(cfg.get(key))
+        except (TypeError, ValueError):
+            warn(f"{key} is not numeric ({cfg.get(key)!r})")
+
+    return issues
+
+
 def load_config():
     if not os.path.exists(CONFIG_PATH):
         cfg_copy = copy.deepcopy(DEFAULT_CONFIG)
+        validate_config(cfg_copy)
         try:
             save_config_atomic(cfg_copy)
             log_msg("Created default dashboard_config.json")
@@ -259,7 +332,9 @@ def load_config():
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        return deep_merge_config(DEFAULT_CONFIG, cfg)
+        merged = deep_merge_config(DEFAULT_CONFIG, cfg)
+        validate_config(merged)
+        return merged
     except Exception as e:
         log_msg(f"Error loading config, using defaults: {e}")
         return copy.deepcopy(DEFAULT_CONFIG)
@@ -4712,7 +4787,8 @@ class DashboardApp:
                 self.timer_overlay.lift()
                 try:
                     self.root.bell()
-                except: pass
+                except Exception:
+                    pass
                 if not STATE.timer_is_ringing:
                     STATE.timer_is_ringing = True
                     self.root.after(10000, self.dismiss_timer)
@@ -5788,8 +5864,10 @@ class DashboardApp:
                 except Exception as e:
                     log_msg(f"Corrupted image skip: {e}")
                     if not is_local:
-                        try: os.remove(target_img_path)
-                        except: pass
+                        try:
+                            os.remove(target_img_path)
+                        except Exception:
+                            pass
 
         self.root.after(1000, self.update_slideshow)
 

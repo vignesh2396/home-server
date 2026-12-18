@@ -141,6 +141,55 @@ BOT_COMMANDS = [
 ]
 
 
+_TGBOT_KNOWN_KEYS = {
+    "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+    "ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASS",
+    "GEMINI_API_KEY", "GEMINI_MODEL",
+    "DASH_URL", "DASH_TOKEN",
+    "FLIGHT_ALERTS", "SPACE_ALERTS",
+    "SECURITY_SCHEDULE", "SECURITY_DEVICE", "SNAP_DEVICE",
+    "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+    "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
+    "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
+}
+_CONF_WARNED = set()
+
+
+def _conf_warn(key, message):
+    if key in _CONF_WARNED:
+        return
+    _CONF_WARNED.add(key)
+    print(f"[config warning] {message}", file=sys.stderr, flush=True)
+
+
+def validate_conf(cfg):
+    """Warn (once per process) about unknown keys or invalid values in the bot config."""
+    for key in cfg:
+        if key not in _TGBOT_KNOWN_KEYS:
+            _conf_warn(key, f"unknown key '{key}' in {CONF_PATH} (typo?) - ignored")
+    for key in (
+        "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+        "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
+    ):
+        val = cfg.get(key, "")
+        if val != "":
+            try:
+                float(val)
+            except (TypeError, ValueError):
+                _conf_warn(key, f"{key}={val!r} is not a number - using the default")
+    for key in ("FLIGHT_ALERTS", "SPACE_ALERTS"):
+        val = cfg.get(key)
+        if val is not None and val not in ("0", "1"):
+            _conf_warn(key, f"{key} should be 1 or 0 (got {val!r}) - treated as enabled")
+    sched = cfg.get("SECURITY_SCHEDULE", "")
+    if sched and parse_security_schedule(sched) is None:
+        _conf_warn("SECURITY_SCHEDULE", f"SECURITY_SCHEDULE={sched!r} is not HH:MM-HH:MM - schedule disabled")
+    quiet = cfg.get("TECH_NEWS_QUIET_HOURS", "")
+    if quiet and parse_hour_range(quiet) is None:
+        _conf_warn("TECH_NEWS_QUIET_HOURS", f"TECH_NEWS_QUIET_HOURS={quiet!r} is not HH-HH - quiet hours disabled")
+    return cfg
+
+
 def load_conf():
     cfg = {}
     if os.path.exists(CONF_PATH):
@@ -151,6 +200,7 @@ def load_conf():
                     continue
                 k, v = line.split("=", 1)
                 cfg[k.strip()] = v.strip()
+    validate_conf(cfg)
     return cfg
 
 
@@ -3319,14 +3369,28 @@ def _http_get_text(url, timeout=15):
 def load_tech_news_feeds():
     data = _atomic_json_read(TECH_NEWS_CONFIG_PATH, {})
     feeds = data.get("feeds") if isinstance(data, dict) else None
-    if not isinstance(feeds, list) or not feeds:
+    if feeds is not None and not isinstance(feeds, list):
+        _log_throttled(
+            "technews_cfg",
+            f"[technews config] 'feeds' must be a list in {TECH_NEWS_CONFIG_PATH} - using defaults",
+            min_interval=3600,
+        )
+        feeds = None
+    if not feeds:
         feeds = DEFAULT_TECH_NEWS_FEEDS
     out = []
-    for f in feeds:
-        if isinstance(f, dict) and f.get("url") and f.get("enabled", True):
-            out.append({"label": str(f.get("label") or "NEWS")[:12].upper(), "url": str(f["url"])})
+    for idx, f in enumerate(feeds):
+        if isinstance(f, dict) and f.get("url"):
+            url = str(f["url"])
+            if not url.startswith(("http://", "https://")):
+                _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} url is not http(s): {url!r} - skipped", min_interval=3600)
+                continue
+            if f.get("enabled", True):
+                out.append({"label": str(f.get("label") or "NEWS")[:12].upper(), "url": url})
         elif isinstance(f, str) and f.startswith("http"):
             out.append({"label": "NEWS", "url": f})
+        else:
+            _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} is invalid - skipped", min_interval=3600)
     return out
 
 

@@ -1,0 +1,144 @@
+# homeserver_2026 - Project Review & Improvement Plan
+
+> Generated 2026-12-18 on branch `dev/lean-profile` (HEAD `59a1a35`).
+> Purpose: record what has changed so far, what the project looks like today, and which
+> improvements/features are worth doing next - with priority, verification and risks.
+>
+> Status legend: `[ ]` open · `[~]` in progress · `[x]` done
+
+---
+
+## A. What has changed so far (main `bb3517d` -> `dev/lean-profile`)
+
+13 commits on the branch, all pushed to `origin`:
+
+| Commit | Change |
+| :--- | :--- |
+| `5aa51f0` | **Dynamic webcam auto-detection** - external USB webcam first, built-in fallback, clear "no webcam" warning; no hardcoded Lenovo EasyCamera. |
+| `8d30ba6` | **Lean-profile rework** - bot menus/help/callbacks trimmed of cinema & photos; dashboard service chips/remote links/slide list lean; installer, updater, backup, watchdog, optimizers rewritten for the kept components only. |
+| `c2f4334` | **Telegram panel tap fix** - slide/night state updates immediately in the dashboard API so the `/menu` panel edits on first tap; `editMessageText` "message is not modified" handled cleanly. |
+| `cb87f41` | **Camera capture fix** - OpenCV/MJPG capture instead of truncated YUYV frames; security stream via cv2 with ffmpeg fallback. |
+| `85120ec` | **Corrupt USB frame handling** - frames with repeated rows are dropped and smaller capture sizes renegotiated (USB/IP can't carry 640x480+), upscaled back transparently. |
+| `83050aa` | **README rewrite** - lean profile, step-by-step install, WSL guide (VcXsrv, headless, webcam), troubleshooting. |
+| `475341e` | **Windows launcher app** - Tk control panel (wall window / headless / bot / webcam / remote) built to a standalone `.exe`. |
+| `64f2682` | **Migration helper** - `migrate_to_new_machine.sh` packages/restores all non-git configs with checksum + backups. |
+| `1ff5bd7` | **Launcher fix** - badge argument bug + guarded status handler. |
+| `90bc97f` | **Tech/AI/OSS news digest** - hourly timer, dedup, quiet hours, `/technews` command. |
+| `9b7cd10` | **Tech-news polish** - verified feed URLs, balanced digest (max 2 per source). |
+| `90686b1` | **Docs** - tech news in README. |
+| `59a1a35` | **Multi-source gallery** - Bing (10 markets) -> Wallhaven -> Wikimedia -> NASA -> Picsum rotation. |
+
+Kept scope (user decision): AdGuard, Tailscale, UFW, 6 wall slides, news ticker, celebration
+engine, PWA remote, owner-only bot with dashboard/webcam panels, USB security cam, snapshots,
+diagnostics, AI assistant, briefing/recap, flight/space alerts, AI healer, SSH/sudo alerts,
+watchdog, backups, updater, optimizers, autostart, webcam udev fix, tests, docs.
+Archived (in repo, not installed): FileBrowser, Copyparty, Samba, Cockpit, USB auto-mount,
+Server Photos slide, night clock, proactive alerts, shortcut hints, banners overlay, IoT,
+Projector Cinema C1-C10 + `/cinema` commands.
+
+## B. Current state (measured)
+
+| Area | Finding |
+| :--- | :--- |
+| Size | `dashboard/newdash25.py` 5,873 lines · bot 3,464 · cinema (archived) 2,581 · tests 847 · healer 829 · installer 207 |
+| Tests | 18 portable tests (Windows + Linux), covering HTTP API, bot logic, parsing, dedup, config, line endings |
+| CI / lint | **None** (no `.github/`, no shellcheck/ruff config) |
+| Type hints | 0 of 161 dashboard defs, 0 of 145 bot defs annotated |
+| Exception handling | Mostly justified broad `except Exception` for network/Tk; **2 bare `except:`** in the dashboard |
+| TODO/FIXME markers | None |
+| Architecture | Three big Python modules + systemd units + bash ops scripts; state in `/var/lib`, config in `/etc` and `$HOME` |
+
+Note: `main` is the upstream v3.2 baseline; `dev/lean-profile` is where all current work lives.
+The only dirty entry is the untracked `features.txt` (user notes, intentionally local).
+
+## C. Strengths to preserve
+
+- Radical low-resource design (pure Python/Tk, no Electron, runs on 1 GB RAM).
+- Defensive networking: timeouts everywhere, throttled error logs, retries, source fallbacks.
+- Graceful degradation: DOWN service chips, clear camera messages, skipped dead feeds.
+- Security basics: owner-only guard on messages & callbacks, sandboxed units, atomic
+  config/state writes, allowlisted AI healer, no secrets in git.
+- Portable test suite running identically on Windows and Linux.
+
+## D. Weaknesses & limitations
+
+1. Monolithic 5.9k-line dashboard and 3.5k-line bot - risky to change.
+2. No CI - regressions are only caught when someone runs the suite.
+3. No static analysis (linters/formatters), 2 bare excepts.
+4. Magic numbers: photo refresh 90 s, 3-day expiry, poll loops, radar rings, quiet-hour default.
+5. Config sprawl without validation: one typo silently falls back to a default.
+6. Single-instance assumptions: port 8765 conflicts need manual `pkill`.
+7. Token in query string by default (header auth exists but isn't the default).
+8. No rate limiting on `:8765` beyond the token.
+9. Hardware paths (camera streams, X11 rendering) only manually verified in WSL.
+10. Window-mode dashboard has no crash restart (the headless systemd service does).
+11. Clock/timezone sensitivity (hit the UTC-vs-IST quiet-hours bug); watchdog doesn't check NTP.
+12. Backup/migration archives contain secrets in plaintext (file-mode protected only).
+13. Archived cinema still maintained by the test suite.
+
+## E. Short-term improvements
+
+| # | Prio | Improvement | Impact | Verification | Status |
+| :-- | :-- | :--- | :--- | :--- | :--- |
+| 1 | P0 | **CI workflow**: tests on ubuntu + windows, shellcheck, ruff | stops regressions | failing PR when broken | [ ] |
+| 2 | P0 | **Config validation on load** (tgbot conf, dashboard JSON, technews JSON) - warn on unknown keys/bad types | typos become visible | unit tests with broken configs | [ ] |
+| 3 | P1 | **Token hardening for `:8765`**: optional header-only mode + small bad-token rate limit | brute-force resistance | HTTP test with wrong tokens | [ ] |
+| 4 | P1 | **`phone_control.bind` option** (0.0.0.0 / 127.0.0.1) | exposure control | config test + curl | [ ] |
+| 5 | P0 | **Watchdog clock-skew check** (NTP daemon active but unsynchronized) | catches wrong-time bugs | run watchdog with faked state | [ ] |
+| 6 | P0 | **Remove the 2 bare `except:`** + lint rule | consistency | lint | [ ] |
+| 7 | P1 | **Extract magic numbers to config** (photo refresh, expiry days, radar rings, quiet hours) | tunability | config schema test | [ ] |
+| 8 | P1 | **Encrypt backup/migration archives** (age/gpg, opt-in) | protects tokens | restore roundtrip | [ ] |
+| 9 | P1 | **Dashboard token rotation helper** `scripts/rotate_dashboard_token.sh` | removes "rotate later" friction | WSL run | [ ] |
+| 10 | P1 | **Menu webcam controls**: Snap / Snapshot buttons in `/menu` | matches D2 scope | callback test with mocked camera | [ ] |
+| 11 | P1 | **More tests**: ticker fixture RSS, quiet-hours boundaries, seen-cap, more callbacks | coverage | test count grows | [ ] |
+
+## F. Long-term features
+
+| # | Feature | Fit | Effort | Notes / edge cases |
+| :-- | :--- | :--- | :--- | :--- |
+| 1 | Modularize dashboard/bot into a package | high | M | Freeze behavior with tests first; watch import cycles |
+| 2 | Installer profiles (`--profile lean\|full`) | high | S-M | Partial-install guards per component |
+| 3 | Custom slide plugin from config (image folder, RSS, big text) | high | M | Validate types/sizes; sandbox rendering |
+| 4 | PWA live preview of the current wall slide | high UX | S-M | Needs ImageMagick capture; cache 3-5 s |
+| 5 | PWA push notifications (service worker) | medium | M | Needs HTTPS - Tailscale certs |
+| 6 | `/api/metrics` Prometheus-style + bounded history graphs | medium | S | Ring buffers only |
+| 7 | Multi-display / satellite nodes over Tailscale | medium-high | L | State sync, inter-node auth (MQTT as bus) |
+| 8 | Home Assistant / MQTT bridge | medium | M | Reconnect logic, topic schema |
+| 9 | RTSP / IP camera support beside USB | medium | M | Latency + auth handling |
+| 10 | Local LLM fallback (Ollama on a Tailscale peer) | medium | S-M | Gemini stays primary; timeouts; privacy note |
+| 11 | Web-rendered dashboard mode for tablets | stretch | XL | Only if the hardware goal changes |
+| 12 | Flight radar upgrades: altitude-colored trails, plane details, history UI | high UX | M | Public API rate limits |
+| 13 | Sky: full star map + other satellites, auto TLE refresh | medium | M | TLE source reliability |
+| 14 | Packaging: `.deb` build or Ansible playbook | medium | M | Verify in a fresh container |
+| 15 | Full web settings UI for all configs | high UX | M | Validation + secret masking already exist |
+
+## G. Edge cases & error handling to anticipate
+
+- **News digest**: HTML error pages instead of feeds (0 items - safe), dates without timezone,
+  duplicate GUIDs across feeds (title-key dedup covers), 429 rate limits (skip + throttled log),
+  quiet hours across midnight (handled), DST shifts, corrupt `news_seen.json` (atomic rewrite,
+  defaults on parse error), archive growth (capped at 3000).
+- **Gallery**: decompression bombs (`Image.MAX_IMAGE_PIXELS` guard advisable), invalid bytes per
+  source (caught per source), disk full during save (logged, next source tried), repeated failures
+  (backoff to 300 s).
+- **Token rate limit (new)**: must never lock out the owner - delay, not ban; reset on success.
+- **CI**: Tk tests need the existing stubs; keep Windows/Linux line-ending checks separate.
+- **Backup encryption**: lost passphrase = lost configs - document loudly, keep plaintext default.
+- **Installer profiles**: partial archived installs need per-component guards.
+- **Modularization**: import cycles between slides and theme; freeze behavior with the suite first.
+
+## H. Verification strategy
+
+1. Every item above has a testable acceptance criterion.
+2. CI first - it verifies everything that follows.
+3. New logic must stay testable on Windows and Linux (mock network, stub hardware).
+4. Hardware-only paths (real webcam, X11 wall, VcXsrv) remain manual WSL checks, documented
+   in `PROJECT_CONTEXT.md`.
+
+## I. Recommended priority
+
+1. **P0 now**: CI (#1), config validation (#2), bare excepts (#6), watchdog clock check (#5).
+2. **P1 next**: token hardening (#3), backup encryption (#8), menu webcam buttons (#10),
+   more tests (#11), PWA live preview (F#4).
+3. **P2 later**: modularization, installer profiles, plugin slides, multi-node.
+4. **Housekeeping**: merge `dev/lean-profile` -> `main` via PR when happy; keep `features.txt` local.

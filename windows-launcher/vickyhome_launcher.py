@@ -165,8 +165,9 @@ class Launcher(tk.Tk):
         def work():
             try:
                 fn()
-            except Exception as e:  # noqa: BLE001 - show any failure in the log
-                self.after(0, lambda: self._log(f"ERROR: {e}"))
+            except Exception as ex:  # noqa: BLE001 - show any failure in the log
+                msg = f"ERROR: {ex}"
+                self.after(0, lambda m=msg: self._log(m))
             finally:
                 self.after(0, self._done)
 

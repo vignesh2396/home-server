@@ -351,6 +351,31 @@ class TestFullStackV19(unittest.TestCase):
         # Unknown sources are rejected without touching the network
         self.assertFalse(self.dash.fetch_online_photo("no-such-source", 1024, 462))
 
+    def test_dashboard_config_validation(self):
+        cfg = self.dash.deep_merge_config(self.dash.DEFAULT_CONFIG, {
+            "pages_enabled": ["main", "nope", "photos"],
+            "phone_control": {"port": "abc", "token": "CHANGE_ME_TOKEN"},
+            "slideshow": {"interval_seconds": -5},
+            "news": {"read_time_seconds": 0, "feeds": {"OK": "https://example.com/rss", "BAD": "not-a-url"}},
+            "latitude": "north",
+        })
+        issues = self.dash.validate_config(cfg)
+        self.assertEqual(cfg["pages_enabled"], ["main", "photos"])
+        self.assertEqual(cfg["phone_control"]["port"], 8765)
+        self.assertEqual(cfg["slideshow"]["interval_seconds"], 15)
+        self.assertEqual(cfg["news"]["read_time_seconds"], 10)
+        # Deep merge keeps the default feeds, adds ours and drops only the invalid one
+        self.assertEqual(cfg["news"]["feeds"].get("OK"), "https://example.com/rss")
+        self.assertNotIn("BAD", cfg["news"]["feeds"])
+        self.assertIn("WORLD", cfg["news"]["feeds"])
+        self.assertTrue(any("pages_enabled" in i for i in issues))
+        self.assertTrue(any("token" in i for i in issues))
+        self.assertTrue(any("latitude" in i for i in issues))
+        # A healthy config produces no issues
+        clean = self.dash.deep_merge_config(self.dash.DEFAULT_CONFIG, {"phone_control": {"token": "long-random-secret"}})
+        clean_issues = [i for i in self.dash.validate_config(clean) if "latitude" not in i and "longitude" not in i]
+        self.assertEqual(clean_issues, [])
+
     def test_remote_pwa_events_config_and_logs(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._req("/api/status", token="WRONG_TOKEN")
@@ -931,6 +956,53 @@ class TestFullStackV19(unittest.TestCase):
                     bot.TECH_NEWS_CONFIG_PATH,
                     bot.fetch_tech_news_items,
                 ) = orig
+
+    def test_bot_conf_validation(self):
+        bot = self.bot
+        bot._CONF_WARNED.clear()
+        cfg = {
+            "TELEGRAM_BOT_TOKEN": "x",
+            "FLIGHT_ALERTS": "2",
+            "SECURITY_FPS": "fast",
+            "SECURITY_SCHEDULE": "25:99-aa",
+            "TECH_NEWS_QUIET_HOURS": "banana",
+            "SOME_TYPO_KEY": "1",
+        }
+        self.assertIs(bot.validate_conf(cfg), cfg)
+        for key in ("SOME_TYPO_KEY", "FLIGHT_ALERTS", "SECURITY_FPS", "SECURITY_SCHEDULE", "TECH_NEWS_QUIET_HOURS"):
+            self.assertIn(key, bot._CONF_WARNED)
+        # A healthy config warns about nothing
+        bot._CONF_WARNED.clear()
+        bot.validate_conf({
+            "TELEGRAM_BOT_TOKEN": "x",
+            "TECH_NEWS_QUIET_HOURS": "22-7",
+            "SECURITY_SCHEDULE": "23:00-06:00",
+            "SECURITY_FPS": "6",
+        })
+        self.assertEqual(bot._CONF_WARNED, set())
+
+    def test_technews_feed_config_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_file = Path(td) / "feeds.json"
+            orig = self.bot.TECH_NEWS_CONFIG_PATH
+            try:
+                self.bot.TECH_NEWS_CONFIG_PATH = str(cfg_file)
+                cfg_file.write_text(json.dumps({"feeds": [
+                    {"label": "GOOD", "url": "https://example.com/rss"},
+                    {"label": "DISABLED", "url": "https://example.com/x", "enabled": False},
+                    {"label": "BADURL", "url": "ftp://example.com/rss"},
+                    {"label": "NOURL"},
+                    "https://example.com/plain",
+                    42,
+                ]}), encoding="utf-8")
+                feeds = self.bot.load_tech_news_feeds()
+                self.assertEqual([f["label"] for f in feeds], ["GOOD", "NEWS"])
+                self.assertEqual(feeds[1]["url"], "https://example.com/plain")
+                # Missing/broken file falls back to the built-in defaults
+                cfg_file.write_text("{not json", encoding="utf-8")
+                self.assertEqual(len(self.bot.load_tech_news_feeds()), len(self.bot.DEFAULT_TECH_NEWS_FEEDS))
+            finally:
+                self.bot.TECH_NEWS_CONFIG_PATH = orig
 
     def test_telegram_security_schedule_and_auth_helpers(self):
         sched = self.bot.parse_security_schedule("23:00-06:00")

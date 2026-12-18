@@ -1,0 +1,8 @@
+# Ruff configuration for homeserver_2026.
+# CI starts with a green baseline of critical-error rules only (syntax errors,
+# undefined names, broken comparisons). Expand the selection over time.
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = ["E9", "F63", "F7", "F82"]
