@@ -366,6 +366,12 @@ class Launcher(tk.Tk):
     def _apply_status(self, info):
         self.after(5000, self._poll)
         try:
+            self._apply_status_badges(info)
+        except Exception as e:  # noqa: BLE001 - never let a status glitch kill the UI
+            self._log(f"status update error: {e}")
+
+    def _apply_status_badges(self, info):
+        try:
             proc = int(info.get("PROC", "0") or 0)
         except ValueError:
             proc = 0
@@ -379,9 +385,12 @@ class Launcher(tk.Tk):
 
         bot = info.get("BOT", "?")
         self._badge("bot", "Telegram bot",
-                    ("running" if bot == "active" else bot, OK if bot == "active" else BAD))
+                    "running" if bot == "active" else bot, OK if bot == "active" else BAD)
 
-        cam = int(info.get("CAM", "0") or 0)
+        try:
+            cam = int(info.get("CAM", "0") or 0)
+        except ValueError:
+            cam = 0
         usb = info.get("USB", "?")
         if cam > 0:
             self._badge("cam", "Webcam", f"{cam} node(s), {usb}", OK)
