@@ -1134,6 +1134,7 @@ class _ClipRecorder:
         self.out_pattern = os.path.join(self.tmpdir, "part_%03d.mp4")
         self.frame_count = 0
         self.closed = False
+        self._taken = set()
         cmd = [
             "ffmpeg", "-y", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
@@ -1166,14 +1167,16 @@ class _ClipRecorder:
             return False
 
     def take_ready_segments(self):
-        """Finished segment files - the one currently being written is kept back."""
+        """Finished segment files not returned before - the one being written is kept back."""
         try:
             parts = sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4")))
         except Exception:
             return []
         if self.segment_seconds > 0 and self.proc and self.proc.poll() is None:
             parts = parts[:-1]
-        return parts
+        new_parts = [p for p in parts if p not in self._taken]
+        self._taken.update(new_parts)
+        return new_parts
 
     def finish(self):
         """Stop ffmpeg and return (remaining segment paths, error or None)."""
@@ -1202,9 +1205,10 @@ class _ClipRecorder:
             except Exception:
                 pass
         try:
-            parts = sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4")))
+            parts = [p for p in sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4"))) if p not in self._taken]
         except Exception:
             parts = []
+        self._taken.update(parts)
         return parts, err
 
     def cleanup(self):
