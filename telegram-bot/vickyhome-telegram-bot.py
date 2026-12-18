@@ -3219,15 +3219,16 @@ DEFAULT_TECH_NEWS_FEEDS = [
     {"label": "GITHUB", "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml"},
     {"label": "AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/"},
     {"label": "AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"},
-    {"label": "AI", "url": "https://venturebeat.com/category/ai/feed/"},
+    {"label": "AI", "url": "https://blog.google/technology/ai/rss/"},
     {"label": "AGENTIC", "url": "https://blog.langchain.dev/rss/"},
     {"label": "LLM", "url": "https://simonwillison.net/atom/everything/"},
     {"label": "TECH", "url": "https://feeds.arstechnica.com/arstechnica/index"},
-    {"label": "TECH", "url": "https://www.theregister.com/Headlines.atom"},
+    {"label": "TECH", "url": "https://www.theregister.com/feed/"},
     {"label": "FOSS", "url": "https://itsfoss.com/feed/"},
     {"label": "OSS", "url": "https://opensource.com/feed"},
     {"label": "DEV", "url": "https://lobste.rs/rss"},
     {"label": "GITHUB", "url": "https://github.blog/feed/"},
+    {"label": "HACK", "url": "https://hackaday.com/feed/"},
 ]
 
 
@@ -3411,6 +3412,21 @@ def collect_tech_news(cfg, ignore_seen=False):
     return fresh, len(items)
 
 
+def _pick_balanced(fresh, limit, per_feed_cap=2):
+    """Pick up to limit items, at most per_feed_cap per source label, for a varied digest."""
+    picked = []
+    counts = {}
+    for it in fresh:
+        lbl = it.get("label") or "NEWS"
+        if counts.get(lbl, 0) >= per_feed_cap:
+            continue
+        counts[lbl] = counts.get(lbl, 0) + 1
+        picked.append(it)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
 def format_technews_digest(items):
     lines = [f"\U0001F4F0 Tech News \u00b7 {datetime.datetime.now().strftime('%d %b %H:%M')}"]
     for it in items:
@@ -3439,8 +3455,9 @@ def technews_run(cfg, dry_run=False, force=False):
         return ""
     try:
         limit = max(1, int(cfg.get("TECH_NEWS_MAX_PER_RUN", "5") or 5))
+        per_feed = max(1, int(cfg.get("TECH_NEWS_MAX_PER_FEED", "2") or 2))
     except ValueError:
-        limit = 5
+        limit, per_feed = 5, 2
     if not dry_run:
         seen = load_news_seen()
         now_ts = time.time()
@@ -3448,7 +3465,7 @@ def technews_run(cfg, dry_run=False, force=False):
             seen[it["key"]] = now_ts
             seen[it["title_key"]] = now_ts
         save_news_seen(seen)
-    return format_technews_digest(fresh[:limit])
+    return format_technews_digest(_pick_balanced(fresh, limit, per_feed))
 
 
 def cmd_technews(cfg, arg=""):
@@ -3470,7 +3487,7 @@ def cmd_technews(cfg, arg=""):
     fresh, _ = collect_tech_news(cfg, ignore_seen=True)
     if not fresh:
         return "Could not fetch any tech news right now (no internet or all feeds down). Check /technews feeds."
-    return format_technews_digest(fresh[:5])
+    return format_technews_digest(_pick_balanced(fresh, 5, 2))
 
 
 COMMANDS = {

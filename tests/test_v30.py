@@ -889,6 +889,15 @@ class TestFullStackV19(unittest.TestCase):
                 # duplicate title across feeds and excluded keyword are dropped
                 self.assertEqual([f["title"] for f in fresh], ["Agentic AI news", "Old story"])
 
+                # Digest is balanced: max 2 headlines per source label
+                many = [
+                    {"title": f"GitHub repo {i}", "link": f"https://github.com/x/{i}", "published": "", "label": "GITHUB"}
+                    for i in range(4)
+                ] + [{"title": "AI headline", "link": "https://ai.example/1", "published": "", "label": "AI"}]
+                picked = bot._pick_balanced(many, 5, 2)
+                self.assertEqual(sum(1 for p in picked if p["label"] == "GITHUB"), 2)
+                self.assertEqual(len(picked), 3)
+
                 digest = bot.technews_run(cfg)
                 self.assertIn("Agentic AI news", digest)
                 self.assertTrue(os.path.exists(bot.TECH_NEWS_STATE_PATH))
