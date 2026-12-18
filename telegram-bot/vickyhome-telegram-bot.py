@@ -1814,7 +1814,11 @@ def cmd_radar(cfg, arg):
         st, err = dash_api(cfg, "/api/flights", method="GET")
         if err:
             return f"Dashboard error: {err}"
-        return f"Radar range: {st.get('radius_km', '--')} km\nUse /radar 5 | 10 | 25 | 50 | 100 | in | out"
+        try:
+            cur = f"{float(st.get('radius_km', 0)):g}"
+        except (TypeError, ValueError):
+            cur = str(st.get("radius_km", "--"))
+        return f"Radar range: {cur} km\nUse /radar 5 | 10 | 25 | 50 | 100 | in | out"
     res, err = dash_api(cfg, "/api/flights/radius", method="POST", payload=payload)
     if err:
         return f"Dashboard error: {err}"
