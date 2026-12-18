@@ -147,8 +147,26 @@ each as its own verified step.
 
 ## I. Recommended priority
 
-1. **P0 now**: CI (#1), config validation (#2), bare excepts (#6), watchdog clock check (#5).
-2. **P1 next**: token hardening (#3), backup encryption (#8), menu webcam buttons (#10),
-   more tests (#11), PWA live preview (F#4).
-3. **P2 later**: modularization, installer profiles, plugin slides, multi-node.
-4. **Housekeeping**: merge `dev/lean-profile` -> `main` via PR when happy; keep `features.txt` local.
+1. **P0 done**: CI (#1), config validation (#2), bare excepts (#6), watchdog clock check (#5).
+2. **P1 done**: token hardening (#3), backup encryption (#8), menu webcam buttons (#10),
+   more tests (#11).
+3. **P2 done (first slice)**: installer profiles (`--profile full`), modularization phase 1
+   (`vickyhome_media.py`).
+4. **Housekeeping**: merge `dev/lean-profile` -> `main` via PR; keep `features.txt` local.
+
+## Next development steps (approved 2026-12-18)
+
+In the user's chosen order:
+
+1. [ ] **PWA live preview** - show a thumbnail of the current wall slide in the Phone Remote.
+   Plan: dashboard serves `/api/preview` (PNG captured from its own X display via ImageMagick
+   `import`), remote shows an auto-refreshing `<img>` (3-5 s). Edge cases: capture tool missing,
+   headless display, cache stampede (throttle to one capture per few seconds), token auth.
+2. [ ] **Weekly GitHub Trending digest** - one Sunday message with the week's top repositories,
+   reusing the tech-news timer/feeds (`vickyhome-technews.json`, GitHub Trending RSS) with a
+   weekly schedule and 7-day dedup window.
+3. [ ] **Modularization phase 2** - split themes / slides / HTTP server out of `newdash25.py`
+   (phase 1 extracted `vickyhome_media.py`). Each split is its own verified step with the full
+   suite green before and after.
+4. [ ] **Metrics endpoint** - `/api/metrics` (Prometheus-style) plus bounded CPU/RAM/disk history
+   and a graph view; ring buffers only, no unbounded growth.
