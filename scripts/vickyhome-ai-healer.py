@@ -71,7 +71,7 @@ DEFAULT_CONFIG = {
     "AUTO_HEAL": "1",
     "AI_PROVIDER_ORDER": "gemini,groq,openrouter",
     "GEMINI_API_KEY": "",
-    "GEMINI_MODEL": "gemini-2.5-flash",
+    "GEMINI_MODEL": "gemini-flash-latest",
     "GROQ_API_KEY": "",
     "GROQ_MODEL": "openai/gpt-oss-20b",
     "OPENROUTER_API_KEY": "",
@@ -508,9 +508,9 @@ def _build_ai_prompt(snapshot):
     )
 
 
-def _call_gemini(prompt, api_key, model="gemini-2.5-flash", timeout=15):
-    models_to_try = [model] if model else ["gemini-2.5-flash"]
-    for fb_m in ("gemini-flash-lite-latest", "gemini-2.0-flash", "gemini-flash-latest"):
+def _call_gemini(prompt, api_key, model="gemini-flash-latest", timeout=15):
+    models_to_try = [model] if model else ["gemini-flash-latest"]
+    for fb_m in ("gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-2.0-flash", "gemini-2.5-flash"):
         if fb_m not in models_to_try:
             models_to_try.append(fb_m)
     last_err = ""
@@ -626,7 +626,7 @@ def diagnose_with_ai(snapshot, cfg):
     for prov in order:
         try:
             if prov == "gemini" and cfg.get("GEMINI_API_KEY"):
-                res, label = _call_gemini(prompt, cfg["GEMINI_API_KEY"], cfg.get("GEMINI_MODEL", "gemini-2.5-flash"))
+                res, label = _call_gemini(prompt, cfg["GEMINI_API_KEY"], cfg.get("GEMINI_MODEL", "gemini-flash-latest"))
                 res["provider"] = label
                 return res
             if prov == "groq" and cfg.get("GROQ_API_KEY"):
@@ -835,7 +835,7 @@ def format_report_message(snapshot, diagnosis, exec_results):
 def configured_providers(cfg):
     out = []
     if cfg.get("GEMINI_API_KEY"):
-        out.append(f"Gemini ({cfg.get('GEMINI_MODEL', 'gemini-2.5-flash')})")
+        out.append(f"Gemini ({cfg.get('GEMINI_MODEL', 'gemini-flash-latest')})")
     if cfg.get("GROQ_API_KEY"):
         out.append(f"Groq ({cfg.get('GROQ_MODEL', 'llama-3.3-70b-versatile')})")
     if cfg.get("OPENROUTER_API_KEY"):

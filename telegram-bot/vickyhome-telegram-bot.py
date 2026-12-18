@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hardened, read-only 2-way Telegram monitoring, interactive remote, cinema & celebration bot for vickyhome (v3.0)."""
+"""Hardened, read-only 2-way Telegram monitoring, interactive remote & celebration bot for vickyhome (v3.0)."""
 
 BOT_VERSION = "3.0"
 
@@ -62,6 +62,9 @@ socket.getaddrinfo = _ipv4_first_getaddrinfo
 
 CONF_PATH = "/etc/vickyhome-tgbot.conf"
 OFFSET_PATH = "/var/lib/vickyhome-tgbot/offset"
+TECH_NEWS_CONFIG_PATH = "/etc/vickyhome-technews.json"
+TECH_NEWS_STATE_PATH = "/var/lib/vickyhome-tgbot/news_seen.json"
+TECH_NEWS_SETTINGS_PATH = "/var/lib/vickyhome-tgbot/news_settings.json"
 LOCAL_WEATHER_URL = (
     "https://api.open-meteo.com/v1/forecast"
     "?latitude=13.0827&longitude=80.2707"
@@ -91,26 +94,23 @@ WMO_CODES = {
     99: "Severe thunderstorm",
 }
 
+# Lean profile service set (archived features such as Cinema/FileBrowser/Copyparty/Samba are not monitored).
 MONITORED_SERVICES = [
     ("AdGuardHome", "AdGuardHome.service"),
     ("Tailscale", "tailscaled.service"),
-    ("Copyparty", "copyparty.service"),
-    ("FileBrowser", "filebrowser.service"),
-    ("Projector Cinema", "vickyhome-cinema.service"),
-    ("Samba SMB", "smbd.service"),
-    ("Samba NMB", "nmbd.service"),
     ("SSH Server", "ssh.service"),
     ("Auth Alerts", "vickyhome-auth-alert.service"),
     ("Telegram Bot", "vickyhome-telegram-bot.service"),
+    ("AI Healer", "vickyhome-ai-healer.timer"),
+    ("Watchdog", "vickyhome-watchdog.timer"),
 ]
 
 BOT_COMMANDS = [
-    {"command": "menu", "description": "Interactive tap-button remote for Dashboard & Cinema"},
+    {"command": "menu", "description": "Interactive tap-button remote for Dashboard & Security"},
     {"command": "dash", "description": "Wall dashboard status + Play/Pause remote buttons"},
     {"command": "play", "description": "Play/Resume wall dashboard slide rotation"},
     {"command": "pause", "description": "Pause wall dashboard slide rotation"},
-    {"command": "cinema", "description": "Projector Cinema (:8096) remote buttons & Cinema Mode"},
-    {"command": "slide", "description": "Switch wall slide (1-7, name, next, play, pause)"},
+    {"command": "slide", "description": "Switch wall slide (1-6, name, next, play, pause)"},
     {"command": "theme", "description": "Set wall theme (auto/day/evening/night/oled)"},
     {"command": "celebrate", "description": "Event theme & fireworks (auto/newyear/christmas/diwali/off)"},
     {"command": "banner", "description": "Show banner on wall display (/banner clear)"},
@@ -119,12 +119,13 @@ BOT_COMMANDS = [
     {"command": "night", "description": "Toggle minimal Night Clock screen (on/off)"},
     {"command": "health", "description": "Server 0-100 health score & warnings"},
     {"command": "ai", "description": "Ask Gemini AI (or just send plain text)"},
-    {"command": "security_on", "description": "Arm USB webcam motion & person security"},
-    {"command": "security_off", "description": "Disarm USB webcam security monitoring"},
+    {"command": "security_on", "description": "Arm webcam motion & person security (auto-detected camera)"},
+    {"command": "security_off", "description": "Disarm webcam security monitoring"},
     {"command": "security_status", "description": "Check security camera status & recent log"},
-    {"command": "snapshot", "description": "Instant photo from security USB webcam"},
-    {"command": "snap", "description": "Take a live photo from built-in camera"},
+    {"command": "snapshot", "description": "Instant photo from auto-detected webcam (security overlay)"},
+    {"command": "snap", "description": "Take a live photo from auto-detected webcam"},
     {"command": "flights", "description": "Live planes within 10 km of Chennai"},
+    {"command": "radar", "description": "Flight radar range (5/10/25/50/100 km or in/out)"},
     {"command": "recap", "description": "Today's 10 km Chennai flight recap"},
     {"command": "sky", "description": "Local sky, ISS overhead & ISRO Sriharikota"},
     {"command": "briefing", "description": "Local weather, health & AdGuard summary"},
@@ -134,10 +135,60 @@ BOT_COMMANDS = [
     {"command": "disk", "description": "Disk & USB storage usage"},
     {"command": "services", "description": "Running & failed services"},
     {"command": "adguard", "description": "AdGuard Home ad-blocking stats"},
+    {"command": "technews", "description": "Latest Tech/AI/OSS news digest (hourly push)"},
     {"command": "top", "description": "Top CPU processes"},
     {"command": "clear", "description": "Clear AI conversation memory"},
     {"command": "help", "description": "Show available commands"},
 ]
+
+
+_TGBOT_KNOWN_KEYS = {
+    "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
+    "ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASS",
+    "GEMINI_API_KEY", "GEMINI_MODEL",
+    "DASH_URL", "DASH_TOKEN",
+    "FLIGHT_ALERTS", "SPACE_ALERTS",
+    "SECURITY_SCHEDULE", "SECURITY_DEVICE", "SNAP_DEVICE",
+    "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+    "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
+    "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
+}
+_CONF_WARNED = set()
+
+
+def _conf_warn(key, message):
+    if key in _CONF_WARNED:
+        return
+    _CONF_WARNED.add(key)
+    print(f"[config warning] {message}", file=sys.stderr, flush=True)
+
+
+def validate_conf(cfg):
+    """Warn (once per process) about unknown keys or invalid values in the bot config."""
+    for key in cfg:
+        if key not in _TGBOT_KNOWN_KEYS:
+            _conf_warn(key, f"unknown key '{key}' in {CONF_PATH} (typo?) - ignored")
+    for key in (
+        "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+        "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
+    ):
+        val = cfg.get(key, "")
+        if val != "":
+            try:
+                float(val)
+            except (TypeError, ValueError):
+                _conf_warn(key, f"{key}={val!r} is not a number - using the default")
+    for key in ("FLIGHT_ALERTS", "SPACE_ALERTS"):
+        val = cfg.get(key)
+        if val is not None and val not in ("0", "1"):
+            _conf_warn(key, f"{key} should be 1 or 0 (got {val!r}) - treated as enabled")
+    sched = cfg.get("SECURITY_SCHEDULE", "")
+    if sched and parse_security_schedule(sched) is None:
+        _conf_warn("SECURITY_SCHEDULE", f"SECURITY_SCHEDULE={sched!r} is not HH:MM-HH:MM - schedule disabled")
+    quiet = cfg.get("TECH_NEWS_QUIET_HOURS", "")
+    if quiet and parse_hour_range(quiet) is None:
+        _conf_warn("TECH_NEWS_QUIET_HOURS", f"TECH_NEWS_QUIET_HOURS={quiet!r} is not HH-HH - quiet hours disabled")
+    return cfg
 
 
 def load_conf():
@@ -150,6 +201,7 @@ def load_conf():
                     continue
                 k, v = line.split("=", 1)
                 cfg[k.strip()] = v.strip()
+    validate_conf(cfg)
     return cfg
 
 
@@ -245,12 +297,37 @@ def send_message(token, chat_id, text, reply_markup=None):
             print(f"[sendMessage error] {last_err}", file=sys.stderr, flush=True)
 
 
+def _http_error_detail(exc):
+    """Extract Telegram's JSON error description from an HTTPError body."""
+    try:
+        raw = exc.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return str(parsed.get("description") or raw)
+    except Exception:
+        pass
+    return raw
+
+
 def edit_message(token, chat_id, message_id, text, reply_markup=None):
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text[:3900]}
     if reply_markup is not None:
         payload["reply_markup"] = reply_markup
     try:
         tg_api(token, "editMessageText", payload, timeout=10)
+    except urllib.error.HTTPError as e:
+        detail = _http_error_detail(e)
+        if "message is not modified" in detail.lower():
+            return
+        print(f"[editMessage error] HTTP {e.code}: {detail or e.reason}", file=sys.stderr, flush=True)
     except Exception as e:
         if "message is not modified" not in str(e).lower():
             print(f"[editMessage error] {e}", file=sys.stderr, flush=True)
@@ -433,8 +510,30 @@ def send_video(token, chat_id, mp4_bytes, caption="", duration=8, width=640, hei
     )
 
 
-DEFAULT_SNAP_DEVICE = "/dev/v4l/by-id/usb-Image_Processor_Lenovo_EasyCamera-video-index0"
-DEFAULT_SECURITY_DEVICE = "/dev/v4l/by-id/usb-Generic_HD_camera-video-index0"
+# Optional explicit webcam overrides (blank = auto-detect).
+# Auto-detection order: external USB webcam first, built-in laptop camera as fallback.
+DEFAULT_SNAP_DEVICE = ""
+DEFAULT_SECURITY_DEVICE = ""
+V4L_BY_ID_DIR = "/dev/v4l/by-id"
+V4L_SYSFS_DIR = "/sys/class/video4linux"
+NO_CAMERA_MSG = (
+    "No webcam detected. Connect an external USB webcam (preferred) "
+    "or enable the built-in camera, then try again."
+)
+# Built-in laptop camera name hints (checked before USB classification because
+# many laptop cameras are wired internally on the USB bus).
+BUILTIN_CAMERA_KEYWORDS = (
+    "easycamera", "easy camera", "integrated", "built-in", "builtin", "internal",
+    "laptop", "user facing", "facetime", "truevision", "bisoncam", "front camera",
+    "ir camera",
+)
+# Known external USB webcam brands / model families (highest priority).
+EXTERNAL_CAMERA_BRANDS = (
+    "logitech", "c920", "c922", "c925", "c930", "c270", "c310", "c505", "c525",
+    "brio", "streamcam", "razer", "kiyo", "obsbot", "elgato", "facecam", "insta360",
+    "creative", "lifecam", "anker", "aukey", "nexigo", "depstech", "spedal",
+    "d-link", "trust", "usb camera", "usb webcam",
+)
 SECURITY_STATE_PATH = "/var/lib/vickyhome-tgbot/security_state.json"
 SECURITY_LOG_PATH = "/var/lib/vickyhome-tgbot/security_events.log"
 SECURITY_WORK_DIR = "/var/lib/vickyhome-tgbot"
@@ -442,26 +541,264 @@ SECURITY_STATE_LOCK = threading.Lock()
 SNAP_LOCK = threading.Lock()
 
 
-def resolve_v4l_device(preferred_path, fallback_path="/dev/video0"):
-    """Resolve persistent /dev/v4l/by-id path or fallback node to (realpath, v4l_index)."""
-    for candidate in (preferred_path, fallback_path):
-        if candidate and os.path.exists(candidate):
-            real = os.path.realpath(candidate)
-            base = os.path.basename(real)
-            idx = None
-            if base.startswith("video") and base[5:].isdigit():
-                idx = int(base[5:])
-            return real, idx
+def _read_text_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def _usb_identity(sysbase):
+    """Best-effort USB manufacturer/product for a sysfs video node."""
+    dev = os.path.join(sysbase, "device")
+    if not os.path.exists(dev):
+        return ""
+    cur = os.path.realpath(dev)
+    for _ in range(4):
+        vendor = _read_text_file(os.path.join(cur, "manufacturer"))
+        product = _read_text_file(os.path.join(cur, "product"))
+        if vendor or product or os.path.exists(os.path.join(cur, "idVendor")):
+            parts = []
+            if vendor and (not product or vendor.lower() not in product.lower()):
+                parts.append(vendor)
+            if product:
+                parts.append(product)
+            if parts:
+                return " ".join(parts)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return ""
+
+
+def _pretty_camera_name(by_id_name):
+    name = re.sub(r"-video-index\d+$", "", by_id_name or "")
+    if name.startswith("usb-"):
+        name = name[4:]
+    return name.replace("_", " ").strip()
+
+
+def _classify_camera(text, by_id_name="", sys_real=""):
+    """Return (kind, rank): external rank 0 (known brand) / 1 (USB), built-in rank 2."""
+    t = (text or "").lower()
+    if any(k in t for k in BUILTIN_CAMERA_KEYWORDS):
+        return "builtin", 2
+    if any(k in t for k in EXTERNAL_CAMERA_BRANDS):
+        return "external", 0
+    sys_l = (sys_real or "").replace("\\", "/").lower()
+    if (by_id_name or "").lower().startswith("usb-") or "/usb" in sys_l:
+        return "external", 1
+    return "builtin", 2
+
+
+def list_v4l_cameras(by_id_dir=V4L_BY_ID_DIR, sys_dir=V4L_SYSFS_DIR, dev_dir="/dev"):
+    """Enumerate V4L2 capture devices, external USB webcams ranked before built-in cameras."""
+    candidates = []
+    by_id_names = []
+    if by_id_dir and os.path.isdir(by_id_dir):
+        try:
+            by_id_names = sorted(os.listdir(by_id_dir))
+        except Exception:
+            by_id_names = []
+    for entry in by_id_names:
+        m = re.search(r"-video-index(\d+)$", entry)
+        if not m or m.group(1) != "0":
+            continue  # index1+ are usually UVC metadata nodes
+        full = os.path.join(by_id_dir, entry)
+        real = os.path.realpath(full)
+        if not os.path.exists(real):
+            continue
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else int(m.group(1))
+        candidates.append((full, entry, real, idx))
+
+    if not candidates and dev_dir and os.path.isdir(dev_dir):
+        try:
+            video_nodes = sorted(
+                (n for n in os.listdir(dev_dir) if re.fullmatch(r"video\d+", n)),
+                key=lambda n: int(n[5:]),
+            )
+        except Exception:
+            video_nodes = []
+        for node in video_nodes:
+            real = os.path.join(dev_dir, node)
+            idx = int(node[5:])
+            sysbase = os.path.join(sys_dir, f"video{idx}")
+            sys_index = _read_text_file(os.path.join(sysbase, "index"))
+            if sys_index and sys_index != "0":
+                continue  # skip metadata nodes when sysfs tells us
+            candidates.append((None, None, real, idx))
+
+    cameras = []
+    seen = set()
+    for by_id_path, by_id_name, real, idx in candidates:
+        if real in seen:
+            continue
+        seen.add(real)
+        sysbase = os.path.join(sys_dir, f"video{idx}")
+        sys_name = _read_text_file(os.path.join(sysbase, "name"))
+        usb_id = _usb_identity(sysbase)
+        dev_link = os.path.join(sysbase, "device")
+        sys_real = os.path.realpath(dev_link) if os.path.exists(dev_link) else ""
+        derived = _pretty_camera_name(by_id_name or os.path.basename(real))
+        name = sys_name or usb_id or derived or os.path.basename(real)
+        kind, rank = _classify_camera(
+            " ".join(x for x in (by_id_name or "", sys_name, usb_id, derived) if x),
+            by_id_name or "",
+            sys_real,
+        )
+        cameras.append({
+            "path": real,
+            "by_id": by_id_path,
+            "name": name,
+            "kind": kind,
+            "rank": rank,
+            "index": idx,
+        })
+    cameras.sort(key=lambda c: (c["rank"], (c["name"] or "").lower(), c["path"]))
+    return cameras
+
+
+def detect_webcam(configured_device="", by_id_dir=V4L_BY_ID_DIR, sys_dir=V4L_SYSFS_DIR, dev_dir="/dev"):
+    """Pick a webcam: explicit config override if present, else external USB -> built-in.
+
+    Returns (camera_dict | None, error_message | None).
+    """
+    cameras = list_v4l_cameras(by_id_dir=by_id_dir, sys_dir=sys_dir, dev_dir=dev_dir)
+    pref = (configured_device or "").strip()
+    if pref and os.path.exists(pref):
+        real = os.path.realpath(pref)
+        for cam in cameras:
+            if cam["path"] == real or cam["by_id"] == pref:
+                return cam, None
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else None
+        sys_name = ""
+        if idx is not None:
+            sys_name = _read_text_file(os.path.join(sys_dir, f"video{idx}", "name"))
+        kind, _ = _classify_camera(pref + " " + sys_name, os.path.basename(pref), pref.replace("\\", "/"))
+        return {
+            "path": real,
+            "by_id": pref,
+            "name": sys_name or _pretty_camera_name(os.path.basename(pref)) or os.path.basename(real),
+            "kind": kind,
+            "rank": -1,
+            "index": idx,
+        }, None
+    if cameras:
+        return cameras[0], None
+    return None, NO_CAMERA_MSG
+
+
+def resolve_v4l_device(preferred_path="", fallback_path=None):
+    """Resolve explicit or auto-detected webcam to (realpath, v4l_index)."""
+    cam, _ = detect_webcam(preferred_path or "")
+    if cam:
+        return cam["path"], cam["index"]
+    if fallback_path and os.path.exists(fallback_path):
+        real = os.path.realpath(fallback_path)
+        base = os.path.basename(real)
+        idx = int(base[5:]) if base.startswith("video") and base[5:].isdigit() else None
+        return real, idx
     return None, None
 
 
-def capture_snapshot(device=None, fallback_device="/dev/video2", resolution="1024x768", skip_frames=10):
+def _parse_resolution(spec, default=(1280, 720)):
+    m = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", str(spec or ""))
+    if not m:
+        return default
+    return max(160, int(m.group(1))), max(120, int(m.group(2)))
+
+
+# Corrupted (truncated/garbled) USB frames decode into images whose rows repeat
+# almost exactly. Fraction of rows identical to the previous row above this is bad.
+BAD_FRAME_FLAT_RATIO = 0.4
+# Largest first; used to renegotiate when the USB link cannot carry big frames
+# (e.g. USB/IP passthrough in WSL truncates >= 640x480 isochronous transfers).
+CAPTURE_FALLBACK_SIZES = ((1280, 720), (640, 480), (320, 240), (160, 120))
+
+
+def _frame_flat_ratio(frame):
+    """Fraction of rows identical to the previous row (high = corrupt frame). 0 if undecidable."""
+    if cv2 is None or np is None or frame is None:
+        return 0.0
+    try:
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.int16)
+        if g.shape[0] < 2:
+            return 0.0
+        flat = float((np.abs(np.diff(g, axis=0)).mean(axis=1) < 1.0).mean())
+        # A genuinely dark/featureless frame is not corruption: nothing to lose by using it.
+        if flat >= BAD_FRAME_FLAT_RATIO and float(g.std()) < 6.0:
+            return 0.0
+        return flat
+    except Exception:
+        return 0.0
+
+
+def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
+    """Grab a JPEG from a V4L2 device via OpenCV/MJPG (robust against partial USB frames).
+
+    Tries the requested size first, then progressively smaller ones when the USB
+    link corrupts big frames. Returns (jpeg_bytes | None, error | None).
+    """
+    if not _ensure_cv2():
+        return None, "OpenCV not available"
+    sizes = [(int(width), int(height))]
+    for sw, sh in CAPTURE_FALLBACK_SIZES:
+        if sw <= width and sh <= height and (sw, sh) != (width, height):
+            sizes.append((sw, sh))
+    last_err = "no frames received"
+    for cap_w, cap_h in sizes:
+        cap = None
+        try:
+            cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
+            if not cap.isOpened():
+                return None, f"cannot open {device_path}"
+            # MJPG is compressed: fewer bytes over USB and frames arrive whole.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, cap_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cap_h)
+            best, best_score = None, 1.0
+            for _ in range(max(3, int(skip_frames))):
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    continue
+                sc = _frame_flat_ratio(fr)
+                if sc < best_score:
+                    best_score, best = sc, fr
+                if sc < 0.05:
+                    break
+            if best is not None and best_score < BAD_FRAME_FLAT_RATIO:
+                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                if ok_enc:
+                    return buf.tobytes(), None
+            last_err = f"corrupt frames at {cap_w}x{cap_h} (flat ratio {best_score:.2f})"
+        except Exception as e:
+            last_err = f"OpenCV capture error ({e})"
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+    return None, last_err
+
+
+def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
     if not SNAP_LOCK.acquire(blocking=False):
         return None, "Camera is already busy capturing a photo. Try again in a few seconds."
     try:
-        resolved, _ = resolve_v4l_device(device or DEFAULT_SNAP_DEVICE, fallback_device)
+        resolved, _ = resolve_v4l_device(device or "", fallback_device)
         if not resolved:
-            return None, f"Camera device {device or DEFAULT_SNAP_DEVICE} is not connected."
+            return None, NO_CAMERA_MSG
+        # Preferred path: OpenCV/MJPG (whole frames even on flaky USB links; also used by
+        # the security monitor). fswebcam stays as fallback when OpenCV is unavailable.
+        width, height = _parse_resolution(resolution)
+        cv_jpg, _cv_err = _cv2_capture_jpeg(resolved, width=width, height=height, skip_frames=max(3, skip_frames // 2))
+        if cv_jpg:
+            return cv_jpg, None
         with tempfile.TemporaryDirectory(prefix="vickysnap_") as tmpdir:
             out_path = os.path.join(tmpdir, "snap.jpg")
             res = subprocess.run(
@@ -500,8 +837,73 @@ def capture_snapshot(device=None, fallback_device="/dev/video2", resolution="102
         SNAP_LOCK.release()
 
 
+class _Cv2V4L2Stream:
+    """V4L2 BGR frame stream via OpenCV/MJPG (whole frames even on flaky USB links).
+
+    Captures at ``capture_size`` (defaults to the requested size) and upscales to
+    ``width`` x ``height`` so the rest of the pipeline always sees one resolution.
+    """
+
+    def __init__(self, device, width=640, height=480, fps=None, max_frames=None, capture_size=None):
+        self.device = device
+        self.width = int(width)
+        self.height = int(height)
+        self.capture_w, self.capture_h = capture_size or (self.width, self.height)
+        self.max_frames = max_frames
+        self.frame_count = 0
+        self.closed = False
+        self.cap = None
+        if not _ensure_cv2():
+            return
+        try:
+            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        except Exception:
+            return
+        if cap.isOpened():
+            # MJPG is compressed: fewer bytes over USB and frames arrive whole.
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.capture_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.capture_h)
+            if fps:
+                cap.set(cv2.CAP_PROP_FPS, float(fps))
+        self.cap = cap
+
+    def is_open(self):
+        return self.cap is not None and self.cap.isOpened()
+
+    def read(self):
+        if self.closed or not self.is_open():
+            return False, None
+        if self.max_frames is not None and self.frame_count >= int(self.max_frames):
+            return False, None
+        for _ in range(4):
+            try:
+                ok, fr = self.cap.read()
+            except Exception:
+                return False, None
+            if not ok or fr is None:
+                return False, None
+            if _frame_flat_ratio(fr) >= BAD_FRAME_FLAT_RATIO:
+                continue  # truncated/garbled frame: drop it and grab the next
+            self.frame_count += 1
+            if fr.shape[1] != self.width or fr.shape[0] != self.height:
+                fr = cv2.resize(fr, (self.width, self.height))
+            return True, fr
+        return False, None
+
+    def close(self, read_err=False):
+        self.closed = True
+        if self.cap is not None:
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+            self.cap = None
+        return ""
+
+
 class _FfmpegV4L2Stream:
-    """Reliable BGR24 V4L2 frame stream via ffmpeg (avoids OpenCV 3.2 UVC probe errors)."""
+    """BGR24 V4L2 frame stream via ffmpeg (fallback when OpenCV is unavailable)."""
 
     def __init__(self, device, width=640, height=480, fps=None, max_frames=None):
         self.device = device
@@ -511,7 +913,9 @@ class _FfmpegV4L2Stream:
         self.closed = False
         cmd = [
             "ffmpeg", "-hide_banner", "-loglevel", "error",
-            "-f", "v4l2", "-input_format", "yuyv422",
+            # MJPG (compressed) is far more reliable than raw YUYV: whole frames even over
+            # USB/IP passthrough or marginal USB cables, and much lower USB bandwidth.
+            "-f", "v4l2", "-input_format", "mjpeg",
             "-video_size", f"{self.width}x{self.height}",
             "-i", device,
         ]
@@ -586,16 +990,36 @@ class _FfmpegV4L2Stream:
 
 
 def _open_security_stream(device, width=640, height=480, fps=None, max_frames=None, retries=2):
-    """Open V4L2 camera stream via ffmpeg with retry for USB webcam wake glitches."""
+    """Open a V4L2 camera stream (OpenCV/MJPG preferred, ffmpeg fallback) with retry.
+
+    Probes smaller capture sizes and upscales when the USB link corrupts big
+    frames (e.g. USB/IP passthrough); downstream code always sees width x height.
+    """
     last_err = "no frames received"
+    sizes = [(int(width), int(height))]
+    for sw, sh in CAPTURE_FALLBACK_SIZES:
+        if sw < width and sh < height:
+            sizes.append((sw, sh))
     for attempt in range(max(1, retries)):
-        stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
-        ok, first_fr = stream.read()
-        if ok and first_fr is not None:
-            return stream, first_fr, None
-        err = stream.close(read_err=True)
-        if err:
-            last_err = err
+        for cap_w, cap_h in sizes:
+            stream = None
+            if _ensure_cv2():
+                stream = _Cv2V4L2Stream(
+                    device, width=width, height=height, fps=fps, max_frames=max_frames,
+                    capture_size=(cap_w, cap_h),
+                )
+            if stream is None or not stream.is_open():
+                if stream is not None:
+                    stream.close()
+                if (cap_w, cap_h) != (int(width), int(height)):
+                    continue  # ffmpeg fallback only at the requested size
+                stream = _FfmpegV4L2Stream(device, width=width, height=height, fps=fps, max_frames=max_frames)
+            ok, first_fr = stream.read()
+            if ok and first_fr is not None:
+                return stream, first_fr, None
+            err = stream.close(read_err=True)
+            if err:
+                last_err = err
         if attempt + 1 < retries:
             time.sleep(0.45)
     return None, None, last_err
@@ -777,10 +1201,11 @@ class SecurityMonitor:
     def arm(self, cfg, token, chat_id):
         if not _ensure_cv2():
             return False, "OpenCV (cv2) is not available on this server."
-        pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-        resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-        if not resolved:
-            return False, f"Security webcam ({pref}) is not connected."
+        pref = cfg.get("SECURITY_DEVICE", "")
+        cam, cam_err = detect_webcam(pref)
+        if not cam:
+            return False, cam_err or NO_CAMERA_MSG
+        resolved = cam["path"]
 
         with self._lock:
             if self._armed and self._thread and self._thread.is_alive():
@@ -815,7 +1240,7 @@ class SecurityMonitor:
         _set_security_armed_flag(True)
         return True, (
             "Security Mode ENABLED\n\n"
-            f"- Camera: USB HD Webcam ({resolved}, 640x480)\n"
+            f"- Camera: {cam['name']} ({resolved}, 640x480)\n"
             "- Detection: OpenCV Motion + HOG Person\n"
             f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip\n"
             f"- Cooldown: {self._cooldown_sec}s between alerts\n"
@@ -858,8 +1283,8 @@ class SecurityMonitor:
 
     def capture_instant_snapshot(self, cfg):
         if cv2 is None or np is None:
-            pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-            return capture_snapshot(device=pref, fallback_device="/dev/video0", resolution="640x480", skip_frames=8)
+            pref = cfg.get("SECURITY_DEVICE", "")
+            return capture_snapshot(device=pref, resolution="640x480", skip_frames=8)
 
         if self.is_armed():
             deadline = time.time() + 1.5
@@ -879,10 +1304,11 @@ class SecurityMonitor:
             return None, "Security camera is busy right now. Try again in a few seconds."
         stream = None
         try:
-            pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-            resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-            if not resolved:
-                return None, f"Security webcam ({pref}) is not connected."
+            pref = cfg.get("SECURITY_DEVICE", "")
+            cam, cam_err = detect_webcam(pref)
+            if not cam:
+                return None, cam_err or NO_CAMERA_MSG
+            resolved = cam["path"]
             stream, fr, err = _open_security_stream(resolved, width=640, height=480, fps=None, max_frames=8, retries=2)
             if stream is None or fr is None:
                 return None, f"Could not open security webcam ({resolved}: {err})."
@@ -907,19 +1333,33 @@ class SecurityMonitor:
             self._cam_lock.release()
 
     def status_text(self, cfg):
-        pref = cfg.get("SECURITY_DEVICE", DEFAULT_SECURITY_DEVICE)
-        resolved, _ = resolve_v4l_device(pref, "/dev/video0")
-        dev_str = resolved or f"DISCONNECTED ({pref})"
+        sec_cam, sec_err = detect_webcam(cfg.get("SECURITY_DEVICE", ""))
+        snap_cam, _ = detect_webcam(cfg.get("SNAP_DEVICE", ""))
         armed = self.is_armed()
         with SECURITY_STATE_LOCK:
             st = _atomic_json_read(SECURITY_STATE_PATH, {})
+        if sec_cam:
+            sec_line = f"Security Cam: {sec_cam['name']} [{'external' if sec_cam['kind'] == 'external' else 'built-in'}] ({sec_cam['path']})"
+        else:
+            sec_line = f"Security Cam: NOT DETECTED - {sec_err or NO_CAMERA_MSG}"
+        if snap_cam:
+            snap_line = f"Photo Cam (/snap): {snap_cam['name']} [{'external' if snap_cam['kind'] == 'external' else 'built-in'}] ({snap_cam['path']})"
+        else:
+            snap_line = "Photo Cam (/snap): NOT DETECTED"
         lines = [
             "vickyhome Security Camera Status",
             "",
             f"Mode: {'ARMED (Monitoring Active)' if armed else 'INACTIVE (Default Standby)'}",
-            f"Security Cam: External USB HD Camera ({dev_str})",
-            "Photo Cam (/snap): Built-in Lenovo EasyCamera",
+            sec_line,
+            snap_line,
         ]
+        detected = list_v4l_cameras()
+        if detected:
+            lines.append(
+                "Detected Cameras: " + "; ".join(
+                    f"{c['name']} [{'external' if c['kind'] == 'external' else 'built-in'}]" for c in detected
+                )
+            )
         if armed:
             up_s = max(0, int(time.time() - self._started_at))
             up_txt = f"{up_s // 3600}h {(up_s % 3600) // 60}m" if up_s >= 3600 else f"{up_s // 60}m {up_s % 60}s"
@@ -1165,27 +1605,27 @@ SECURITY_MONITOR = SecurityMonitor()
 
 def cmd_help(_cfg):
     return (
-        f"vickyhome Telegram Bot v{BOT_VERSION} (Interactive Remote + Cinema + Security)\n\n"
+        f"vickyhome Telegram Bot v{BOT_VERSION} (Interactive Remote + Security)\n\n"
         "Interactive Remote & Wall Dashboard:\n"
-        "/menu (or /dash) - Open tap-button Remote Panel (Play, Pause, Slides, Cinema)\n"
+        "/menu (or /dash) - Open tap-button Remote Panel (Play, Pause, Slides, Security)\n"
         "/play / /pause - Explicitly Play or Pause wall slide rotation\n"
-        "/slide <1-7|name|next|prev|play|pause> - Switch or control slides\n"
+        "/slide <1-6|name|next|prev|play|pause> - Switch or control slides\n"
         "/theme <auto|day|evening|night|oled> - Change display theme\n"
-        "/celebrate <auto|newyear|christmas|diwali|pongal|tricolor|birthday|off> - Festival theme & fireworks\n"
+        "/celebrate <auto|newyear|christmas|diwali|pongal|tricolor|eid|birthday|off> - Festival theme & fireworks\n"
         "/heal [report|ai] - AI Auto-Healer status, history & live health audit\n"
         "/banner <text|clear> - Show banner (!prefix = urgent red)\n"
         "/brightness <20-100> - Adjust wall screen brightness\n"
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
         "/night <on|off|toggle> - Minimal Night Clock screen\n"
-        "/cinema [play|pause|stop|back|fwd|boost|sleep 30|surprise|on|off] - Projector Cinema (:8096) remote\n\n"
-        "Security Camera (External USB HD Webcam):\n"
+        "/radar [5|10|25|50|100|in|out] - Flight radar range & zoom\n\n"
+        "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
-        "/security_status - Check armed status, cooldown & event log\n"
-        "/snapshot - Capture instant photo from security webcam\n\n"
-        "System, Sky & Photos:\n"
+        "/security_status - Check armed status, cameras & event log\n"
+        "/snapshot - Capture instant security photo from auto-detected webcam\n\n"
+        "System, AI & Sky:\n"
         "/health - Unified 0-100 server health score & active warnings\n"
-        "/snap - Capture live photo from built-in camera\n"
+        "/snap - Capture live photo from auto-detected webcam\n"
         "/ai <question> - Ask Gemini AI (or send plain text)\n"
         "/clear - Clear short-term AI chat memory\n"
         "/flights - Live planes within 10 km of Chennai\n"
@@ -1199,6 +1639,7 @@ def cmd_help(_cfg):
         "/disk - Disk & storage space\n"
         "/services - Service & daemon statuses\n"
         "/adguard - AdGuard Home DNS & block stats\n"
+        "/technews [on|off|feeds] - Tech/AI/OSS news digest (hourly push)\n"
         "/help - Show this command list"
     )
 
@@ -1210,7 +1651,6 @@ SLIDE_ALIASES = {
     "4": 3, "money": 3, "quotes": 3, "fx": 3,
     "5": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
     "6": 5, "flight": 5, "flights": 5, "radar": 5,
-    "7": 6, "photos": 6, "photo": 6, "gallery": 6,
 }
 
 
@@ -1258,10 +1698,12 @@ def cmd_dash(cfg):
     tmr_line = f"\nTimer: {tmr // 60:02d}:{tmr % 60:02d}" if tmr is not None else ""
     sleep_tag = " [NIGHT CLOCK]" if data.get("night_sleep") else ""
     pause_tag = " [PAUSED]" if data.get("rotation_paused") else ""
+    cel_mode = str(data.get("celebration_mode", "auto")).upper()
     return (
         f"Wall Dashboard v{data.get('version', '?')}\n"
         f"Health: {data.get('health_score', '--')}/100 ({data.get('health_grade', '--')})\n"
         f"Slide: {data.get('active_page_name', '--')}{pause_tag}{sleep_tag}\n"
+        f"Celebration: {cel_mode}\n"
         f"Theme: {str(data.get('theme', 'auto')).upper()} | Brightness: {bri}%\n"
         f"Weather: {w_d.get('temp', '--')} ({w_d.get('cond', '--')})\n"
         f"System: CPU {sys_d.get('cpu_percent', '--')}% ({sys_d.get('cpu_temp', '--')}C) | "
@@ -1335,7 +1777,7 @@ def cmd_pause(cfg):
 def cmd_slide(cfg, arg):
     tok = (arg or "").strip().lower()
     if not tok:
-        return "Usage: /slide <1-7 | main | weather | system | money | sky | flight | photos | next | prev | play | pause>"
+        return "Usage: /slide <1-6 | main | weather | system | money | sky | flight | next | prev | play | pause>"
     if tok in ("next", "prev", "previous"):
         delta = 1 if tok == "next" else -1
         res, err = dash_api(cfg, "/api/page/step", method="POST", payload={"delta": delta})
@@ -1349,8 +1791,40 @@ def cmd_slide(cfg, arg):
         return f"Dashboard error: {err}" if err else res.get("status", "Toggled rotation")
     if tok in SLIDE_ALIASES:
         res, err = dash_api(cfg, "/api/page", method="POST", payload={"page": SLIDE_ALIASES[tok]})
-        return f"Dashboard error: {err}" if err else res.get("status", "Switched slide")
-    return "Unknown slide. Use 1-7, main, weather, system, money, sky, flight, photos, next, prev, play, or pause."
+        if err:
+            return f"Dashboard error: {err}"
+        if isinstance(res, dict) and res.get("error"):
+            return res["error"]
+        return res.get("status", "Switched slide") if isinstance(res, dict) else "Switched slide"
+    return "Unknown slide. Use 1-6, main, weather, system, money, sky, flight, next, prev, play, or pause."
+
+
+def cmd_radar(cfg, arg):
+    a = (arg or "").strip().lower()
+    if a in ("in", "+", "zoom in", "zoom_in"):
+        payload = {"step": 1}
+    elif a in ("out", "-", "zoom out", "zoom_out"):
+        payload = {"step": -1}
+    elif a:
+        try:
+            payload = {"km": float(a)}
+        except ValueError:
+            return "Usage: /radar [5|10|25|50|100] | in | out"
+    else:
+        st, err = dash_api(cfg, "/api/flights", method="GET")
+        if err:
+            return f"Dashboard error: {err}"
+        try:
+            cur = f"{float(st.get('radius_km', 0)):g}"
+        except (TypeError, ValueError):
+            cur = str(st.get("radius_km", "--"))
+        return f"Radar range: {cur} km\nUse /radar 5 | 10 | 25 | 50 | 100 | in | out"
+    res, err = dash_api(cfg, "/api/flights/radius", method="POST", payload=payload)
+    if err:
+        return f"Dashboard error: {err}"
+    if isinstance(res, dict) and res.get("error"):
+        return res["error"]
+    return res.get("status", "Radar updated") if isinstance(res, dict) else "Radar updated"
 
 
 def cmd_theme(cfg, arg):
@@ -1362,7 +1836,11 @@ def cmd_theme(cfg, arg):
 
 
 def cmd_celebrate(cfg, arg):
-    mode = (arg or "").strip().lower()
+    # Normalize: drop invisible Unicode chars (zero-width spaces from mobile keyboards/
+    # autocorrect) so "/celebrate newyear" never looks invalid on the first try.
+    raw = (arg or "").strip().lower()
+    mode = "".join(ch for ch in raw if ch.isprintable()).strip()
+    mode = {"new year": "newyear", "new_year": "newyear", "new-year": "newyear", "xmas": "christmas"}.get(mode, mode)
     valid = ("auto", "newyear", "christmas", "diwali", "pongal", "tricolor", "eid", "birthday", "festival", "off")
     if mode not in valid:
         return "Usage: /celebrate <auto | newyear | christmas | diwali | pongal | tricolor | eid | birthday | off>"
@@ -1482,21 +1960,6 @@ def cmd_night(cfg, arg):
     return f"Dashboard error: {err}" if err else res.get("status", "Night clock updated")
 
 
-def cinema_post(cfg, path, payload=None, timeout=4):
-    cin_url = cfg.get("CINEMA_URL", "http://127.0.0.1:8096").rstrip("/")
-    req = urllib.request.Request(
-        f"{cin_url}{path}",
-        data=json.dumps(payload or {}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Connection": "close"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8")), None
-    except Exception as e:
-        return None, str(e)
-
-
 def build_dash_keyboard():
     return {
         "inline_keyboard": [
@@ -1510,18 +1973,12 @@ def build_dash_keyboard():
                 {"text": "Main", "callback_data": "dash:p0"},
                 {"text": "Weather", "callback_data": "dash:p1"},
                 {"text": "System", "callback_data": "dash:p2"},
-                {"text": "Photos", "callback_data": "dash:p6"},
-            ],
-            [
                 {"text": "Sky", "callback_data": "dash:p4"},
-                {"text": "Radar", "callback_data": "dash:p5"},
-                {"text": "Next Photo", "callback_data": "dash:photo"},
-                {"text": "Night Clock", "callback_data": "dash:night"},
             ],
             [
-                {"text": "🎬 Cinema ▶", "callback_data": "cin:play"},
-                {"text": "🎬 Cinema ⏸", "callback_data": "cin:pause"},
-                {"text": "🎬 Cinema Panel", "callback_data": "cin:panel"},
+                {"text": "Radar", "callback_data": "dash:p5"},
+                {"text": "Night Clock", "callback_data": "dash:night"},
+                {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
             ],
             [
                 {"text": "🎆 2027 Fireworks", "callback_data": "cel:newyear"},
@@ -1532,103 +1989,13 @@ def build_dash_keyboard():
                 {"text": "Sec ON", "callback_data": "sec:on"},
                 {"text": "Sec OFF", "callback_data": "sec:off"},
                 {"text": "🩺 AI Health", "callback_data": "heal:check"},
-                {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
+            ],
+            [
+                {"text": "📷 Snap", "callback_data": "cam:snap"},
+                {"text": "🛡 Snapshot", "callback_data": "cam:snapshot"},
             ],
         ]
     }
-
-
-def build_cinema_keyboard():
-    return {
-        "inline_keyboard": [
-            [
-                {"text": "▶ Play", "callback_data": "cin:play"},
-                {"text": "⏸ Pause", "callback_data": "cin:pause"},
-                {"text": "⏹ Stop", "callback_data": "cin:stop"},
-            ],
-            [
-                {"text": "⏪ -15s", "callback_data": "cin:back"},
-                {"text": "⏩ +15s", "callback_data": "cin:fwd"},
-                {"text": "🔊 Boost", "callback_data": "cin:boost"},
-                {"text": "🎲 Surprise", "callback_data": "cin:surprise"},
-            ],
-            [
-                {"text": "😴 Sleep 30m", "callback_data": "cin:sleep30"},
-                {"text": "😴 Sleep 60m", "callback_data": "cin:sleep60"},
-                {"text": "🔇 Mute", "callback_data": "cin:mute"},
-            ],
-            [
-                {"text": "🌙 Cinema Mode ON", "callback_data": "cin:on"},
-                {"text": "☀ Cinema Mode OFF", "callback_data": "cin:off"},
-            ],
-            [
-                {"text": "🖥 Dashboard Panel", "callback_data": "dash:refresh"},
-                {"text": "🔄 Refresh", "callback_data": "cin:panel"},
-            ],
-        ]
-    }
-
-
-def cmd_cinema(cfg, arg):
-    cin_url = cfg.get("CINEMA_URL", "http://127.0.0.1:8096").rstrip("/")
-    raw = (arg or "").strip().lower()
-    if raw in ("on", "off", "toggle"):
-        payload = {} if raw == "toggle" else {"enabled": (raw == "on")}
-        res, err = cinema_post(cfg, "/api/cinema_mode", payload)
-        return f"Projector Cinema unreachable ({err})" if err else res.get("status", "Cinema Mode updated")
-    if raw in ("play", "resume"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "play"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Play sent")
-    if raw == "pause":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "pause"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Pause sent")
-    if raw == "stop":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "stop"})
-        return f"Cinema error ({err})" if err else res.get("status", "Projector: Stopped")
-    if raw in ("back", "rew", "-15"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "seek", "payload": {"delta": -15}})
-        return f"Cinema error ({err})" if err else res.get("status", "Seek -15s")
-    if raw in ("fwd", "ff", "+15"):
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "seek", "payload": {"delta": 15}})
-        return f"Cinema error ({err})" if err else res.get("status", "Seek +15s")
-    if raw == "mute":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "mute"})
-        return f"Cinema error ({err})" if err else res.get("status", "Mute toggled")
-    if raw == "boost":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "audio_boost"})
-        return f"Cinema error ({err})" if err else res.get("status", "Audio boost cycled")
-    if raw == "surprise":
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "surprise"})
-        return f"Cinema error ({err})" if err else res.get("status", "Picking surprise movie")
-    if raw.startswith("sleep"):
-        parts = raw.split()
-        mins = 30
-        if len(parts) > 1 and parts[1].isdigit():
-            mins = int(parts[1])
-        res, err = cinema_post(cfg, "/api/remote/cmd", {"action": "sleep", "payload": {"minutes": mins}})
-        return f"Cinema error ({err})" if err else res.get("status", f"Sleep timer {mins}m")
-
-    try:
-        with urllib.request.urlopen(f"{cin_url}/api/library", timeout=4) as r:
-            lib = json.loads(r.read().decode("utf-8"))
-        movies_cnt = lib.get("movies_count", lib.get("total", 0))
-        cont = len(lib.get("continue_watching") or [])
-        favs = lib.get("favorites_count", 0)
-        usb = len(lib.get("usb_movies") or [])
-        cm = "ON" if lib.get("cinema_mode") else "OFF"
-        pl = lib.get("player") or {}
-        now_line = ""
-        if pl.get("title"):
-            st_lbl = "PAUSED" if pl.get("paused") else "PLAYING"
-            now_line = f"\nNow Playing: {pl.get('title')} [{st_lbl}]"
-        return (
-            f"VickyHome Projector Cinema v{lib.get('version', '?')}\n"
-            f"Movies: {movies_cnt} | Continue: {cont} | Favorites: {favs} | USB: {usb}\n"
-            f"Cinema Mode: {cm}{now_line}\n"
-            f"Phone Remote: http://192.168.1.47:8096/remote"
-        )
-    except Exception as e:
-        return f"Projector Cinema (:8096) offline ({e})"
 
 
 def parse_security_schedule(spec):
@@ -1822,11 +2189,11 @@ def cmd_status(_cfg):
     core_units = [
         ("AdGuardHome", "AdGuardHome.service"),
         ("Tailscale", "tailscaled.service"),
-        ("Copyparty", "copyparty.service"),
-        ("FileBrowser", "filebrowser.service"),
-        ("Samba", "smbd.service"),
         ("SSH", "ssh.service"),
         ("AuthAlert", "vickyhome-auth-alert.service"),
+        ("Bot", "vickyhome-telegram-bot.service"),
+        ("Watchdog", "vickyhome-watchdog.timer"),
+        ("Healer", "vickyhome-ai-healer.timer"),
     ]
     svc_parts = [f"{name}:{'OK' if service_state(u) == 'active' else 'DOWN'}" for name, u in core_units]
     temp_summary = ", ".join(f"{n}:{t:.1f}C" for n, t in temps) if temps else "n/a"
@@ -1942,12 +2309,11 @@ def cmd_briefing(cfg):
     core_units = [
         ("AdGuardHome", "AdGuardHome.service"),
         ("Tailscale", "tailscaled.service"),
-        ("Copyparty", "copyparty.service"),
-        ("FileBrowser", "filebrowser.service"),
-        ("Samba", "smbd.service"),
         ("SSH", "ssh.service"),
         ("AuthAlert", "vickyhome-auth-alert.service"),
         ("TelegramBot", "vickyhome-telegram-bot.service"),
+        ("Watchdog", "vickyhome-watchdog.timer"),
+        ("AIHealer", "vickyhome-ai-healer.timer"),
     ]
     down = [name for name, unit in core_units if service_state(unit) != "active"]
     svc_summary = (
@@ -2464,6 +2830,82 @@ def cmd_flight_recap(_cfg):
     return build_flight_recap()
 
 
+_COMPASS_ANGLES = {
+    "N": 0, "NNE": 22.5, "NE": 45, "ENE": 67.5, "E": 90, "ESE": 112.5, "SE": 135, "SSE": 157.5,
+    "S": 180, "SSW": 202.5, "SW": 225, "WSW": 247.5, "W": 270, "WNW": 292.5, "NW": 315, "NNW": 337.5,
+}
+
+
+def render_flight_location_card(fl, loc="Chennai", size=(640, 480)):
+    """Radar-style card showing an aircraft relative to home. Returns JPEG bytes or None."""
+    try:
+        from io import BytesIO as _BIO
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None
+    try:
+        W, H = size
+        img = Image.new("RGB", (W, H), (6, 13, 26))
+        d = ImageDraw.Draw(img)
+        try:
+            f_big = ImageFont.truetype("DejaVuSans-Bold.ttf", 20)
+            f_med = ImageFont.truetype("DejaVuSans-Bold.ttf", 14)
+            f_small = ImageFont.truetype("DejaVuSans.ttf", 11)
+        except Exception:
+            f_big = f_med = f_small = ImageFont.load_default()
+
+        cx, cy = W // 2, H // 2 + 14
+        max_r = min(W, H) // 2 - 46
+        dist = max(0.0, float(fl.get("dist_km") or 0.0))
+        radius = max(dist * 1.3, 3.0)
+        px_per_km = max_r / radius
+
+        d.text((14, 10), "FLIGHT LOCATION", font=f_big, fill=(56, 189, 248))
+        d.text((W - 14, 16), f"from {loc}", font=f_small, fill=(148, 163, 184), anchor="ra")
+
+        # Range rings with km labels
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            r = int(max_r * frac)
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(30, 58, 95), width=1)
+            d.text((cx + 4, cy - r - 13), f"{radius * frac:.0f} km", font=f_small, fill=(100, 116, 139))
+        # Crosshair + compass
+        d.line((cx - max_r, cy, cx + max_r, cy), fill=(22, 45, 76))
+        d.line((cx, cy - max_r, cx, cy + max_r), fill=(22, 45, 76))
+        for lbl, dx, dy in (("N", 0, -max_r - 14), ("S", 0, max_r + 2), ("E", max_r + 4, -6), ("W", -max_r - 14, -6)):
+            d.text((cx + dx, cy + dy), lbl, font=f_small, fill=(100, 116, 139))
+
+        # Home position
+        d.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(239, 68, 68), outline=(254, 240, 138), width=2)
+        d.text((cx + 9, cy + 7), "HOME", font=f_small, fill=(252, 165, 165))
+
+        # Aircraft by compass direction + distance
+        ang = math.radians(_COMPASS_ANGLES.get(str(fl.get("compass") or "N").upper(), 0.0))
+        ax = max(16, min(W - 16, cx + math.sin(ang) * dist * px_per_km))
+        ay = max(46, min(H - 40, cy - math.cos(ang) * dist * px_per_km))
+        d.line((cx, cy, ax, ay), fill=(245, 158, 11), width=2)
+        d.ellipse((ax - 8, ay - 8, ax + 8, ay + 8), fill=(56, 189, 248), outline=(255, 255, 255), width=2)
+
+        # Footer info
+        code = fl.get("iata") or fl.get("callsign") or "Aircraft"
+        d.text(
+            (14, H - 52),
+            f"{code}  \u2022  {dist:.1f} km {fl.get('compass', '')}  \u2022  {int(fl.get('alt_ft') or 0):,} ft",
+            font=f_med, fill=(248, 250, 252),
+        )
+        d.text(
+            (14, H - 30),
+            f"{fl.get('aircraft', 'Aircraft')}  \u2022  Speed {fl.get('speed_kmh', '--')} km/h",
+            font=f_small, fill=(148, 163, 184),
+        )
+
+        buf = _BIO()
+        img.save(buf, "JPEG", quality=85)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[flight card error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
 def flight_alert_worker(cfg, token, chat_id):
     seen = {}
     today_key = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -2494,7 +2936,17 @@ def flight_alert_worker(cfg, token, chat_id):
                 if not hx or (now - seen.get(hx, 0)) < 1500:
                     continue
                 seen[hx] = now
-                send_message(token, chat_id, format_flight_card(fl, loc))
+                card = format_flight_card(fl, loc)
+                img = render_flight_location_card(fl, loc)
+                sent = False
+                if img:
+                    try:
+                        send_photo(token, chat_id, img, caption=card[:1024])
+                        sent = True
+                    except Exception as pe:
+                        print(f"[flight photo error] {pe}", file=sys.stderr, flush=True)
+                if not sent:
+                    send_message(token, chat_id, card)
         except Exception as e:
             _log_throttled("flight_alert", f"[flight alert error] {e}", min_interval=180)
         time.sleep(20)
@@ -2930,6 +3382,301 @@ def cmd_security_status(cfg):
     return SECURITY_MONITOR.status_text(cfg)
 
 
+# ---------------------------------------------------------------- tech news digest
+TECH_NEWS_KEEP_DAYS = 30
+TECH_NEWS_MAX_SEEN = 3000
+
+# Used when /etc/vickyhome-technews.json is missing (see config/vickyhome-technews.json.example).
+DEFAULT_TECH_NEWS_FEEDS = [
+    {"label": "HN", "url": "https://hnrss.org/frontpage"},
+    {"label": "GITHUB", "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml"},
+    {"label": "AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/"},
+    {"label": "AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"},
+    {"label": "AI", "url": "https://blog.google/technology/ai/rss/"},
+    {"label": "AGENTIC", "url": "https://blog.langchain.dev/rss/"},
+    {"label": "LLM", "url": "https://simonwillison.net/atom/everything/"},
+    {"label": "TECH", "url": "https://feeds.arstechnica.com/arstechnica/index"},
+    {"label": "TECH", "url": "https://www.theregister.com/feed/"},
+    {"label": "FOSS", "url": "https://itsfoss.com/feed/"},
+    {"label": "OSS", "url": "https://opensource.com/feed"},
+    {"label": "DEV", "url": "https://lobste.rs/rss"},
+    {"label": "GITHUB", "url": "https://github.blog/feed/"},
+    {"label": "HACK", "url": "https://hackaday.com/feed/"},
+]
+
+
+def _local_tag(tag):
+    return str(tag).rsplit("}", 1)[-1].lower()
+
+
+def parse_feed_xml(xml_text):
+    """Parse RSS 2.0 / RDF / Atom with the stdlib. Returns [{title, link, published}]."""
+    import xml.etree.ElementTree as ET
+
+    out = []
+    try:
+        root = ET.fromstring(xml_text)
+    except Exception:
+        return out
+    for node in root.iter():
+        if _local_tag(node.tag) not in ("item", "entry"):
+            continue
+        title, link, pub = "", "", ""
+        for child in node:
+            name = _local_tag(child.tag)
+            if name == "title" and not title:
+                title = " ".join((child.text or "").split())
+            elif name == "link" and not link:
+                if child.attrib.get("rel", "alternate") == "alternate":
+                    link = (child.attrib.get("href") or child.text or "").strip()
+            elif name in ("pubdate", "published", "updated", "date") and not pub:
+                pub = (child.text or "").strip()
+        if title:
+            out.append({"title": title, "link": link, "published": pub})
+    return out
+
+
+def _parse_pub_ts(pub):
+    if not pub:
+        return None
+    try:
+        import email.utils
+
+        dt = email.utils.parsedate_to_datetime(pub)
+        if dt is not None:
+            return dt.timestamp()
+    except Exception:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(pub.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _canonical_link(link):
+    """Normalize a URL for de-duplication (drops utm_*/tracking params)."""
+    try:
+        p = urllib.parse.urlsplit((link or "").strip())
+        drop = ("utm_", "fbclid", "gclid", "ref", "source", "campaign")
+        q = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(p.query)
+            if not any(k.lower().startswith(d) or k.lower() == d for d in drop)
+        ]
+        path = p.path.rstrip("/") or "/"
+        return f"{p.netloc.lower()}{path}" + (("?" + urllib.parse.urlencode(q)) if q else "")
+    except Exception:
+        return (link or "").strip().lower()
+
+
+def _norm_title(title):
+    return re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
+
+
+def _http_get_text(url, timeout=15):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (vickyhome news bot)",
+            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read(2_000_000)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1", errors="replace")
+
+
+def load_tech_news_feeds():
+    data = _atomic_json_read(TECH_NEWS_CONFIG_PATH, {})
+    feeds = data.get("feeds") if isinstance(data, dict) else None
+    if feeds is not None and not isinstance(feeds, list):
+        _log_throttled(
+            "technews_cfg",
+            f"[technews config] 'feeds' must be a list in {TECH_NEWS_CONFIG_PATH} - using defaults",
+            min_interval=3600,
+        )
+        feeds = None
+    if not feeds:
+        feeds = DEFAULT_TECH_NEWS_FEEDS
+    out = []
+    for idx, f in enumerate(feeds):
+        if isinstance(f, dict) and f.get("url"):
+            url = str(f["url"])
+            if not url.startswith(("http://", "https://")):
+                _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} url is not http(s): {url!r} - skipped", min_interval=3600)
+                continue
+            if f.get("enabled", True):
+                out.append({"label": str(f.get("label") or "NEWS")[:12].upper(), "url": url})
+        elif isinstance(f, str) and f.startswith("http"):
+            out.append({"label": "NEWS", "url": f})
+        else:
+            _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} is invalid - skipped", min_interval=3600)
+    return out
+
+
+def fetch_tech_news_items(feeds=None):
+    feeds = feeds if feeds is not None else load_tech_news_feeds()
+    items = []
+    for feed in feeds:
+        try:
+            for it in parse_feed_xml(_http_get_text(feed["url"]))[:8]:
+                it["label"] = feed["label"]
+                items.append(it)
+        except Exception as e:
+            _log_throttled("technews_" + feed["url"], f"[technews fetch error] {feed['url']}: {e}", min_interval=600)
+    return items
+
+
+def load_news_seen():
+    st = _atomic_json_read(TECH_NEWS_STATE_PATH, {})
+    if not isinstance(st, dict):
+        return {}
+    cutoff = time.time() - TECH_NEWS_KEEP_DAYS * 86400
+    return {k: float(v) for k, v in st.items() if isinstance(v, (int, float)) and float(v) >= cutoff}
+
+
+def save_news_seen(seen):
+    trimmed = dict(sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:TECH_NEWS_MAX_SEEN])
+    _atomic_json_write(TECH_NEWS_STATE_PATH, trimmed, prefix="news_")
+
+
+def load_news_settings():
+    st = _atomic_json_read(TECH_NEWS_SETTINGS_PATH, {})
+    return {"enabled": bool(st.get("enabled", True))}
+
+
+def save_news_settings(settings):
+    _atomic_json_write(TECH_NEWS_SETTINGS_PATH, settings, prefix="newsset_")
+
+
+def parse_hour_range(spec):
+    """'22-7' or '22:30-07:00' -> (start_minutes, end_minutes), None if invalid."""
+    m = re.match(r"^\s*(\d{1,2})\s*(?::(\d{2}))?\s*-\s*(\d{1,2})\s*(?::(\d{2}))?\s*$", spec or "")
+    if not m:
+        return None
+    h1, m1, h2, m2 = int(m.group(1)), int(m.group(2) or 0), int(m.group(3)), int(m.group(4) or 0)
+    if h1 > 23 or h2 > 23 or m1 > 59 or m2 > 59:
+        return None
+    return h1 * 60 + m1, h2 * 60 + m2
+
+
+def collect_tech_news(cfg, ignore_seen=False):
+    """Fetch all feeds and return (fresh items newest first, fetched count)."""
+    items = fetch_tech_news_items()
+    seen = {} if ignore_seen else load_news_seen()
+    now = time.time()
+    try:
+        max_age_h = float(cfg.get("TECH_NEWS_MAX_AGE_HOURS", "48") or 48)
+    except ValueError:
+        max_age_h = 48.0
+    inc = [k.strip().lower() for k in (cfg.get("TECH_NEWS_INCLUDE", "") or "").split(",") if k.strip()]
+    exc = [k.strip().lower() for k in (cfg.get("TECH_NEWS_EXCLUDE", "") or "").split(",") if k.strip()]
+    fresh = []
+    batch = set()
+    for it in items:
+        ts = _parse_pub_ts(it.get("published"))
+        if ts is None:
+            ts = now
+        if now - ts > max_age_h * 3600:
+            continue
+        link_key = _canonical_link(it.get("link"))
+        title_key = "t:" + _norm_title(it.get("title"))
+        if (link_key and (link_key in seen or link_key in batch)) or title_key in seen or title_key in batch:
+            continue
+        text_l = (it.get("title") or "").lower()
+        if exc and any(k in text_l for k in exc):
+            continue
+        if inc and not any(k in text_l for k in inc):
+            continue
+        if link_key:
+            batch.add(link_key)
+        batch.add(title_key)
+        fresh.append(dict(it, key=link_key or title_key, title_key=title_key, ts=ts))
+    fresh.sort(key=lambda x: x["ts"], reverse=True)
+    return fresh, len(items)
+
+
+def _pick_balanced(fresh, limit, per_feed_cap=2):
+    """Pick up to limit items, at most per_feed_cap per source label, for a varied digest."""
+    picked = []
+    counts = {}
+    for it in fresh:
+        lbl = it.get("label") or "NEWS"
+        if counts.get(lbl, 0) >= per_feed_cap:
+            continue
+        counts[lbl] = counts.get(lbl, 0) + 1
+        picked.append(it)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def format_technews_digest(items):
+    lines = [f"\U0001F4F0 Tech News \u00b7 {datetime.datetime.now().strftime('%d %b %H:%M')}"]
+    for it in items:
+        label = (it.get("label") or "NEWS").upper()[:10]
+        title = " ".join((it.get("title") or "").split())[:180]
+        lines.append(f"\u2022 [{label}] {title}")
+        link = (it.get("link") or "").strip()
+        if link:
+            lines.append(f"  {link}")
+    return "\n".join(lines)
+
+
+def technews_run(cfg, dry_run=False, force=False):
+    """One tech-news cycle: fetch, dedup, mark seen and return the digest text ('' = nothing)."""
+    if not load_news_settings().get("enabled", True) and not force and not dry_run:
+        print("tech news disabled via /technews off", file=sys.stderr, flush=True)
+        return ""
+    now = datetime.datetime.now()
+    rng = parse_hour_range(cfg.get("TECH_NEWS_QUIET_HOURS", "22-7"))
+    if rng and not force and not dry_run and is_in_schedule(now.hour * 60 + now.minute, *rng):
+        print("tech news quiet hours - skipped", file=sys.stderr, flush=True)
+        return ""
+    fresh, fetched = collect_tech_news(cfg)
+    if not fresh:
+        print(f"tech news: no new items ({fetched} fetched)", file=sys.stderr, flush=True)
+        return ""
+    try:
+        limit = max(1, int(cfg.get("TECH_NEWS_MAX_PER_RUN", "5") or 5))
+        per_feed = max(1, int(cfg.get("TECH_NEWS_MAX_PER_FEED", "2") or 2))
+    except ValueError:
+        limit, per_feed = 5, 2
+    if not dry_run:
+        seen = load_news_seen()
+        now_ts = time.time()
+        for it in fresh:
+            seen[it["key"]] = now_ts
+            seen[it["title_key"]] = now_ts
+        save_news_seen(seen)
+    return format_technews_digest(_pick_balanced(fresh, limit, per_feed))
+
+
+def cmd_technews(cfg, arg=""):
+    a = (arg or "").strip().lower()
+    if a in ("feeds", "sources", "list"):
+        feeds = load_tech_news_feeds()
+        st = load_news_settings()
+        lines = [f"Tech news feeds ({len(feeds)}) | hourly push: {'ON' if st.get('enabled', True) else 'OFF'}"]
+        for f in feeds:
+            lines.append(f"- {f['label']}: {f['url']}")
+        lines.append("")
+        lines.append("Edit /etc/vickyhome-technews.json on the server to add/remove feeds.")
+        return "\n".join(lines)
+    if a in ("on", "off"):
+        st = load_news_settings()
+        st["enabled"] = a == "on"
+        save_news_settings(st)
+        return f"Hourly tech news pushes {'ENABLED' if st['enabled'] else 'DISABLED'}"
+    fresh, _ = collect_tech_news(cfg, ignore_seen=True)
+    if not fresh:
+        return "Could not fetch any tech news right now (no internet or all feeds down). Check /technews feeds."
+    return format_technews_digest(_pick_balanced(fresh, 5, 2))
+
+
 COMMANDS = {
     "/start": cmd_help,
     "/help": cmd_help,
@@ -2989,9 +3736,9 @@ def ask_gemini(cfg, prompt):
     if not api_key:
         return "GEMINI_API_KEY is not configured."
 
-    primary = cfg.get("GEMINI_MODEL", "gemini-2.5-flash")
+    primary = cfg.get("GEMINI_MODEL", "gemini-flash-latest")
     models = []
-    for m in (primary, "gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-flash-latest"):
+    for m in (primary, "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-2.5-flash"):
         if m and m not in models:
             models.append(m)
 
@@ -3102,21 +3849,27 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_security_status(cfg)
     elif head == "/snapshot":
         stamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
+        sec_cam, _ = detect_webcam(cfg.get("SECURITY_DEVICE", ""))
+        cam_label = f" - {sec_cam['name']}" if sec_cam else ""
         _reply_with_photo(
             token,
             owner_chat_id,
             lambda: SECURITY_MONITOR.capture_instant_snapshot(cfg),
-            f"vickyhome Security Webcam Snapshot ({stamp})",
+            f"vickyhome Security Webcam Snapshot{cam_label} ({stamp})",
         )
         return
     elif head in ("/snap", "/cam", "/photo"):
-        dev = cfg.get("SNAP_DEVICE", DEFAULT_SNAP_DEVICE)
+        dev = cfg.get("SNAP_DEVICE", "")
+        cam, cam_err = detect_webcam(dev)
+        if not cam:
+            send_message(token, owner_chat_id, cam_err or NO_CAMERA_MSG)
+            return
         stamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
         _reply_with_photo(
             token,
             owner_chat_id,
             lambda: capture_snapshot(device=dev),
-            f"vickyhome Built-in Camera Snapshot ({stamp})",
+            f"vickyhome Snapshot: {cam['name']} ({stamp})",
         )
         return
     elif head == "/clear":
@@ -3138,10 +3891,12 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_timer(cfg, rest)
     elif head == "/night":
         reply = cmd_night(cfg, rest)
+    elif head == "/technews":
+        reply = cmd_technews(cfg, rest)
+    elif head == "/radar":
+        reply = cmd_radar(cfg, rest)
     elif head == "/cinema":
-        reply = cmd_cinema(cfg, rest)
-        if not rest:
-            reply_markup = build_cinema_keyboard()
+        reply = "Projector Cinema is not part of this lean profile (archived, not installed)."
     elif head == "/ai":
         if not rest:
             reply = "Usage: /ai <your question>\nTip: you can also send normal text without / to ask AI!"
@@ -3197,9 +3952,6 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
         idx = int(data[6:])
         res, err = dash_api(cfg, "/api/page", method="POST", payload={"page": idx})
         toast = f"Error: {err}" if err else res.get("status", f"Slide {idx + 1}")
-    elif data == "dash:photo":
-        res, err = dash_api(cfg, "/api/photo/skip", method="POST", payload={})
-        toast = f"Error: {err}" if err else res.get("status", "Next photo")
     elif data == "dash:night":
         toast = cmd_night(cfg, "toggle")
     elif data == "dash:refresh":
@@ -3213,23 +3965,25 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
     elif data == "heal:check":
         panel = "heal"
         toast = "AI Health checked"
-    elif data.startswith("cin:"):
-        panel = "cin"
-        act = data[4:]
-        if act == "panel":
-            toast = "Cinema status refreshed"
-        elif act == "sleep30":
-            toast = cmd_cinema(cfg, "sleep 30")
-        elif act == "sleep60":
-            toast = cmd_cinema(cfg, "sleep 60")
+    elif data in ("cam:snap", "cam:snapshot"):
+        if data == "cam:snap":
+            jpg, cap_err = capture_snapshot(device=cfg.get("SNAP_DEVICE", ""))
+            cap_label = "vickyhome Snapshot"
         else:
-            toast = cmd_cinema(cfg, act)
+            jpg, cap_err = SECURITY_MONITOR.capture_instant_snapshot(cfg)
+            cap_label = "vickyhome Security Snapshot"
+        if jpg:
+            try:
+                send_photo(token, owner_chat_id, jpg, caption=cap_label)
+                toast = "Photo sent"
+            except Exception as e:
+                toast = f"Send failed ({e})"[:150]
+        else:
+            toast = (cap_err or "Camera capture failed")[:150]
 
     answer_callback(token, cb_id, toast)
     if msg_id is not None:
-        if panel == "cin":
-            edit_message(token, owner_chat_id, msg_id, cmd_cinema(cfg, ""), reply_markup=build_cinema_keyboard())
-        elif panel == "heal":
+        if panel == "heal":
             edit_message(token, owner_chat_id, msg_id, cmd_heal(cfg, ""), reply_markup=build_dash_keyboard())
         else:
             edit_message(token, owner_chat_id, msg_id, cmd_dash(cfg), reply_markup=build_dash_keyboard())
@@ -3261,6 +4015,17 @@ def main():
 
     if "--send-flight-recap" in sys.argv[1:]:
         _send_scheduled_report(token, chat_id, build_flight_recap(), "flight-recap")
+        return
+
+    if "--send-technews" in sys.argv[1:]:
+        dry_run = "--dry-run" in sys.argv[1:]
+        text = technews_run(cfg, dry_run=dry_run)
+        if not text:
+            return
+        if dry_run:
+            print(text)
+        else:
+            _send_scheduled_report(token, chat_id, text, "technews")
         return
 
     _set_security_armed_flag(False)

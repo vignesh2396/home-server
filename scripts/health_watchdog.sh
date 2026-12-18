@@ -82,15 +82,14 @@ ${body}" \
 }
 
 # 1. Self-heal enabled core services ONLY if they entered a failed state (rate-limited)
+# Lean profile units only (archived FileBrowser/Copyparty/Samba/Cinema are not monitored).
 CORE_UNITS=(
     "AdGuardHome.service"
-    "filebrowser.service"
-    "copyparty.service"
-    "vickyhome-cinema.service"
-    "smbd.service"
     "tailscaled.service"
     "vickyhome-telegram-bot.service"
     "vickyhome-auth-alert.service"
+    "vickyhome-watchdog.timer"
+    "vickyhome-ai-healer.timer"
 )
 
 for unit in "${CORE_UNITS[@]}"; do
@@ -127,5 +126,22 @@ if [ -n "${disk_pct:-}" ] && [ "$disk_pct" -ge "$DISK_WARN_PCT" ] 2>/dev/null; t
     if can_notify "disk_root"; then
         disk_free="$(df -h / 2>/dev/null | awk 'NR==2 {print $4}')"
         send_notice "Low Disk Space (${disk_pct}% used)" "Root filesystem / is ${disk_pct}% full (${disk_free} free)."
+    fi
+fi
+
+# 4. Clock sanity: a running NTP daemon that is NOT synchronized means wrong timers,
+#    quiet hours and celebration countdowns. Skipped when no NTP daemon is active, and
+#    in WSL (it inherits the Windows clock; systemd-timesyncd there reports "no" falsely).
+#    CLOCK_CHECK_FORCE=1 tests the check inside WSL.
+if command -v timedatectl >/dev/null 2>&1 \
+    && { [ "${CLOCK_CHECK_FORCE:-0}" = "1" ] || ! grep -qi microsoft /proc/version 2>/dev/null; }; then
+    ntp_active="$(systemctl list-units --type=service --state=active --no-legend 2>/dev/null \
+        | awk '{print $1}' | grep -cE '^(systemd-timesyncd|chrony|chronyd|ntp|ntpsec)\.service$')"
+    ntp_synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo yes)"
+    if [ "${ntp_active:-0}" -gt 0 ] && [ "$ntp_synced" = "no" ]; then
+        if can_notify "clock_sync"; then
+            send_notice "Clock Not Synchronized" \
+                "An NTP daemon is active but the system clock is not synchronized - timers, quiet hours and event countdowns may be wrong."
+        fi
     fi
 fi

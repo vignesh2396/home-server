@@ -9,7 +9,7 @@ AI_PROVIDER_ORDER=gemini,groq,openrouter
 
 # 1) Google Gemini Free Tier - get free key: https://aistudio.google.com/apikey
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-flash-latest
 
 # 2) Groq Free Tier - get free key: https://console.groq.com/keys
 GROQ_API_KEY=

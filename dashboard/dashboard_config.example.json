@@ -10,13 +10,19 @@
     "main",
     "weather",
     "system",
-    "money",
     "sky",
-    "flight",
-    "photos"
+    "flight"
   ],
   "page_cycle_seconds": 180,
   "extra_page_display_seconds": 15,
+  "thought_categories": [
+    "motivation",
+    "discipline",
+    "learning",
+    "technology",
+    "life",
+    "tamil"
+  ],
   "night_mode": {
     "enabled": true,
     "start_hour": 23,
@@ -29,6 +35,8 @@
   "phone_control": {
     "enabled": true,
     "port": 8765,
+    "bind": "0.0.0.0",
+    "require_header_token": false,
     "token": "CHANGE_ME_TOKEN"
   },
   "slideshow": {
@@ -37,7 +45,9 @@
     "local_folder": "~/slides_local",
     "cache_folder": "~/slides",
     "max_cached_files": 10,
-    "crossfade_steps": 8
+    "crossfade_steps": 8,
+    "photo_refresh_seconds": 90,
+    "image_expiry_days": 3
   },
   "news": {
     "read_time_seconds": 10,

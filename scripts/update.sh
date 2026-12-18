@@ -1,6 +1,8 @@
 #!/bin/bash
-# update.sh (v1.5) - Safe, verified one-command updater & rollback helper for homeserver_2026
-# Never overwrites user secrets (/etc/vickyhome-*.conf or ~/dashboard_config.json).
+# update.sh (lean profile) - Safe, verified one-command updater & rollback helper for homeserver_2026
+# Deploys only lean-profile components. Never overwrites user secrets
+# (/etc/vickyhome-*.conf or ~/dashboard_config.json). Archived features (Cinema, FileBrowser,
+# Copyparty, Samba, Cockpit, USB auto-mount) stay in the repo but are not touched.
 
 set -euo pipefail
 
@@ -21,27 +23,29 @@ if [ "$MODE" = "--rollback" ]; then
         chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py"
         echo "  -> Restored ${TARGET_HOME}/newdash25.py"
     fi
-    if [ -f /usr/local/bin/vickyhome-telegram-bot.py.bak ]; then
-        cp -p /usr/local/bin/vickyhome-telegram-bot.py.bak /usr/local/bin/vickyhome-telegram-bot.py
-        systemctl try-restart vickyhome-telegram-bot.service || true
-        echo "  -> Restored & restarted vickyhome-telegram-bot.service"
+    if [ -f "${TARGET_HOME}/vickyhome_media.py.bak" ]; then
+        cp -p "${TARGET_HOME}/vickyhome_media.py.bak" "${TARGET_HOME}/vickyhome_media.py"
+        chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/vickyhome_media.py"
+        echo "  -> Restored ${TARGET_HOME}/vickyhome_media.py"
     fi
-    if [ -f /usr/local/bin/vickyhome-auth-alert.py.bak ]; then
-        cp -p /usr/local/bin/vickyhome-auth-alert.py.bak /usr/local/bin/vickyhome-auth-alert.py
-        systemctl try-restart vickyhome-auth-alert.service || true
-        echo "  -> Restored & restarted vickyhome-auth-alert.service"
-    fi
-    if [ -f /usr/local/bin/vickyhome-cinema.py.bak ]; then
-        cp -p /usr/local/bin/vickyhome-cinema.py.bak /usr/local/bin/vickyhome-cinema.py
-        systemctl try-restart vickyhome-cinema.service || true
-        echo "  -> Restored & restarted vickyhome-cinema.service"
-    fi
+    for bin in \
+        vickyhome-telegram-bot.py \
+        vickyhome-auth-alert.py \
+        vickyhome-ai-healer.py \
+        health_watchdog.sh \
+        backup_configs.sh; do
+        if [ -f "/usr/local/bin/${bin}.bak" ]; then
+            cp -p "/usr/local/bin/${bin}.bak" "/usr/local/bin/${bin}"
+            echo "  -> Restored /usr/local/bin/${bin}"
+        fi
+    done
+    systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
     echo "Rollback complete."
     exit 0
 fi
 
 echo "============================================================"
-echo "  homeserver_2026 Safe Updater (v1.9)"
+echo "  homeserver_2026 Safe Updater (lean profile)"
 echo "  Repo: ${REPO_DIR} | User: ${TARGET_USER}"
 echo "============================================================"
 
@@ -55,42 +59,62 @@ fi
 echo "[2/5] Running syntax validation before touching live files..."
 python3 -m py_compile \
     "${REPO_DIR}/dashboard/newdash25.py" \
-    "${REPO_DIR}/cinema/vickyhome-cinema.py" \
     "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" \
-    "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py"
-bash -n "${REPO_DIR}/dashboard/start_dashboard.sh"
-bash -n "${REPO_DIR}/scripts/health_watchdog.sh"
-bash -n "${REPO_DIR}/scripts/backup_configs.sh"
+    "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" \
+    "${REPO_DIR}/scripts/vickyhome-ai-healer.py"
+for shf in \
+    "${REPO_DIR}/dashboard/start_dashboard.sh" \
+    "${REPO_DIR}/scripts/health_watchdog.sh" \
+    "${REPO_DIR}/scripts/backup_configs.sh" \
+    "${REPO_DIR}/scripts/disk_optimize.sh" \
+    "${REPO_DIR}/scripts/optimize_server.sh"; do
+    bash -n "$shf"
+done
 
 echo "[3/5] Backing up configs & existing binaries..."
 bash "${REPO_DIR}/scripts/backup_configs.sh" "${TARGET_USER}" || true
 [ -f "${TARGET_HOME}/newdash25.py" ] && cp -p "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/newdash25.py.bak"
-[ -f /usr/local/bin/vickyhome-telegram-bot.py ] && cp -p /usr/local/bin/vickyhome-telegram-bot.py /usr/local/bin/vickyhome-telegram-bot.py.bak
-[ -f /usr/local/bin/vickyhome-auth-alert.py ] && cp -p /usr/local/bin/vickyhome-auth-alert.py /usr/local/bin/vickyhome-auth-alert.py.bak
-[ -f /usr/local/bin/vickyhome-cinema.py ] && cp -p /usr/local/bin/vickyhome-cinema.py /usr/local/bin/vickyhome-cinema.py.bak
+[ -f "${TARGET_HOME}/vickyhome_media.py" ] && cp -p "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py.bak"
+for bin in vickyhome-telegram-bot.py vickyhome-auth-alert.py vickyhome-ai-healer.py health_watchdog.sh backup_configs.sh; do
+    [ -f "/usr/local/bin/${bin}" ] && cp -p "/usr/local/bin/${bin}" "/usr/local/bin/${bin}.bak"
+done
 
 echo "[4/5] Deploying updated scripts (user configs & secrets untouched)..."
 install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
+install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
 install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
-chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/start_dashboard.sh"
-
-install -m 0755 "${REPO_DIR}/cinema/vickyhome-cinema.py" /usr/local/bin/vickyhome-cinema.py
-if [ ! -f /etc/vickyhome-cinema.conf ]; then
-    cp "${REPO_DIR}/config/vickyhome-cinema.conf.example" /etc/vickyhome-cinema.conf
-    chmod 0640 /etc/vickyhome-cinema.conf
-fi
-install -m 0644 "${REPO_DIR}/systemd/vickyhome-cinema.service" /etc/systemd/system/vickyhome-cinema.service
+chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/start_dashboard.sh"
 
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py
+install -m 0755 "${REPO_DIR}/scripts/vickyhome-ai-healer.py" /usr/local/bin/vickyhome-ai-healer.py
 install -m 0755 "${REPO_DIR}/scripts/health_watchdog.sh" /usr/local/bin/health_watchdog.sh
 install -m 0755 "${REPO_DIR}/scripts/backup_configs.sh" /usr/local/bin/backup_configs.sh
-install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.service" /etc/systemd/system/vickyhome-watchdog.service
-install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.timer" /etc/systemd/system/vickyhome-watchdog.timer
+
+for unit in \
+    vickyhome-telegram-bot.service \
+    vickyhome-auth-alert.service \
+    vickyhome-briefing.service \
+    vickyhome-briefing.timer \
+    vickyhome-flight-recap.service \
+    vickyhome-flight-recap.timer \
+    vickyhome-technews.service \
+    vickyhome-technews.timer \
+    vickyhome-watchdog.service \
+    vickyhome-watchdog.timer \
+    vickyhome-ai-healer.service \
+    vickyhome-ai-healer.timer; do
+    install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
+done
+if [ ! -f /etc/vickyhome-technews.json ] && [ -f "${REPO_DIR}/config/vickyhome-technews.json.example" ]; then
+    install -m 0644 "${REPO_DIR}/config/vickyhome-technews.json.example" /etc/vickyhome-technews.json
+fi
+install -m 0644 "${REPO_DIR}/udev/99-usb-webcam-power.rules" /etc/udev/rules.d/99-usb-webcam-power.rules
+udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload
 
 echo "[5/5] Restarting updated background services..."
-systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service vickyhome-cinema.service || true
+systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
 
 echo ""
 echo "Update complete! Restart the wall dashboard when ready (or press Esc and run ~/start_dashboard.sh &)."

@@ -9,7 +9,7 @@ ADGUARD_PASS=YOUR_ADGUARD_PASSWORD
 
 # Optional: Gemini AI assistant (/ai and plain-text chat)
 GEMINI_API_KEY=YOUR_GEMINI_API_KEY
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-flash-latest
 
 # Local wall dashboard API (for flight cache sharing & v1.5 remote commands)
 DASH_URL=http://127.0.0.1:8765
@@ -19,12 +19,22 @@ DASH_TOKEN=CHANGE_ME_TOKEN
 FLIGHT_ALERTS=1
 SPACE_ALERTS=1
 
+# Tech/AI/OSS news digest (hourly vickyhome-technews.timer push; /technews on|off|feeds)
+# Feed list lives in /etc/vickyhome-technews.json (see config/vickyhome-technews.json.example)
+# TECH_NEWS_MAX_PER_RUN=5          # max headlines per digest
+# TECH_NEWS_MAX_PER_FEED=2         # max headlines from one source per digest (variety)
+# TECH_NEWS_MAX_AGE_HOURS=48       # ignore items older than this
+# TECH_NEWS_QUIET_HOURS=22-7       # no messages during these hours (catch-up at 7)
+# TECH_NEWS_INCLUDE=              # only items containing one of these keywords (comma-separated)
+# TECH_NEWS_EXCLUDE=horoscope,astrology,celebrity,gossip
+
 # Optional v1.5 scheduled auto-arm/disarm window for USB security webcam (24h HH:MM-HH:MM, blank=disabled)
 # SECURITY_SCHEDULE=23:00-06:00
 
-# Optional webcam overrides (persistent /dev/v4l/by-id symlinks recommended)
-# SECURITY_DEVICE=/dev/v4l/by-id/usb-Generic_HD_camera-video-index0
-# SNAP_DEVICE=/dev/v4l/by-id/usb-Image_Processor_Lenovo_EasyCamera-video-index0
+# Optional webcam overrides. Leave both blank to auto-detect: external USB webcam
+# first (e.g. Logitech), built-in camera as fallback, clear warning if neither exists.
+# SECURITY_DEVICE=/dev/v4l/by-id/usb-Your_Webcam-video-index0
+# SNAP_DEVICE=/dev/v4l/by-id/usb-Your_Webcam-video-index0
 # SECURITY_COOLDOWN=45
 # SECURITY_CLIP_SECONDS=8
 # SECURITY_MIN_AREA=1800

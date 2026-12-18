@@ -1,7 +1,7 @@
 #!/bin/bash
-# disk_optimize.sh (v1.9) - Safe, non-destructive disk optimizer for Debian home servers
+# disk_optimize.sh (v1.9) - Safe, non-destructive disk optimizer for Debian/Ubuntu home servers
 # Cleans ONLY rebuildable package caches, old systemd journals, and stale temp/log files.
-# NEVER touches /home/shared/Movies, photos, or user configs.
+# NEVER touches user media, secrets, or configs.
 
 set -euo pipefail
 
@@ -36,11 +36,9 @@ if [ -f "${TARGET_HOME}/dash.log" ] && [ "$(wc -c < "${TARGET_HOME}/dash.log" 2>
     chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/dash.log" || true
 fi
 
-echo "[5/5] Optimizing Samba recycle bin (>14 days old only)..."
-if [ -d /home/shared/.recycle ]; then
-    find /home/shared/.recycle -type f -mtime +14 -delete 2>/dev/null || true
-    find /home/shared/.recycle -type d -empty -delete 2>/dev/null || true
-fi
+echo "[5/5] Cleaning stale thumbnail caches (>30 days old)..."
+find "${TARGET_HOME}/.cache/thumbnails" -type f -mtime +30 -delete 2>/dev/null || true
+find /root/.cache/thumbnails -type f -mtime +30 -delete 2>/dev/null || true
 
 echo ""
 echo "=== Disk AFTER optimization ==="
