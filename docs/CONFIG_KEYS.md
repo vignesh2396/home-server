@@ -9,11 +9,11 @@ Every runtime setting lives in one of these files. Examples ship in `config/` an
 | :--- | :--- |
 | `location_name`, `latitude`, `longitude` | Place shown and used for weather, flights, sky |
 | `time_format_24h`, `temperature_unit`, `theme`, `weather_accent` | Display basics (`theme`: auto/day/evening/night/oled) |
-| `pages_enabled` | Which slides exist: `main`, `weather`, `system`, `money`, `sky`, `flight`, `photos` (default `main, sky, flight`) |
+| `pages_enabled` | Which slides exist: `main`, `weather`, `system`, `money`, `sky`, `flight`, `photos`, `security` (default `main, sky, flight`) |
 | `page_cycle_seconds` / `extra_page_display_seconds` | Main-slide dwell time / other slides |
 | `thought_categories` | Enabled quote-bank categories (`motivation`, `discipline`, `learning`, `technology`, `life`, `tamil`) |
 | `night_mode.*` | `enabled`, `start_hour`, `end_hour`, brightness day/evening/night, `minimal_clock_screen` |
-| `phone_control.*` | `enabled`, `port` (8765), `bind` (0.0.0.0), `require_header_token`, `token` |
+| `phone_control.*` | `enabled`, `port` (8765), `bind` (0.0.0.0), `require_header_token`, `token`, `https_port` (0 = off), `certfile`, `keyfile` (TLS for PWA push) |
 | `slideshow.*` | `interval_seconds`, `max_cached_files`, `crossfade_steps`, `photo_refresh_seconds`, `image_expiry_days`, `local_folder`, `cache_folder`, `server_photo_interval_seconds` |
 | `news.*` | `read_time_seconds`, `feeds` (LABEL -> RSS URL), `max_per_feed`, `filter_keywords_hide`, `filter_keywords_highlight` |
 | `alerts.*` | Rain hours, heat index, AQI, battery, CPU temp, RAM and disk warning thresholds |

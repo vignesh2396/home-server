@@ -188,8 +188,14 @@ imports it), **#8 docs** (`docs/SECRETS.md` rotation checklist + `docs/CONFIG_KE
 targeted **#9 full-profile check** in WSL (apt simulation for Samba/Cockpit, real FileBrowser on
 :8080 then removed, Cinema :8096, photos-slide snippet). A complete `--profile full` run still
 needs a spare machine.
-Still open: **#4** re-encode oversized video parts, **#6 PWA push notifications** (needs HTTPS +
-pywebpush), **#7 Security slide** (conflicts with the 3-slide trim - would ship disabled).
+Also done: **#4** oversized video parts are re-encoded (crf 32 -> 34/75% -> 36/50%) instead of
+skipped; **#6 PWA push notifications** - self-contained Web Push (RFC 8291 aes128gcm + VAPID 8292)
+with the existing `cryptography` package (no pywebpush), optional HTTPS listener, service worker,
+subscribe/test endpoints and automatic pushes for urgent alerts - verified in WSL with a full
+encrypt -> capture -> decrypt roundtrip and an HTTPS listener (self-signed cert; the phone needs a
+trusted cert, e.g. Tailscale HTTPS when the tailnet supports it); **#7 Security slide** - opt-in
+page 8 (`"security"` in `pages_enabled`, disabled by default) with camera status, totals, recent
+events and the last alert snapshot the bot saves.
 
 ### K. Long-term (unchanged plus new)
 
