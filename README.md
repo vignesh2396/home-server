@@ -378,6 +378,7 @@ On a real laptop this is unnecessary - the webcam is detected directly.
 | Safe update (pull, backup, validate, deploy) | `sudo bash scripts/update.sh` |
 | Roll back the last update | `sudo bash scripts/update.sh --rollback` |
 | Backup private configs (keeps last 7 archives) | `sudo bash scripts/backup_configs.sh` |
+| Package configs for a new machine (or restore them) | `sudo bash scripts/migrate_to_new_machine.sh` → `--restore <archive>` |
 | Run the automated test suite | `python3 tests/test_v30.py` |
 | Disk cleanup (APT cache, journals, logs, thumbnails - never media/configs) | `sudo bash scripts/disk_optimize.sh` |
 | Server tuning report | `sudo bash scripts/optimize_server.sh` |

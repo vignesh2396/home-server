@@ -114,6 +114,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "scripts" / "install_ai_healer.sh",
             REPO_ROOT / "scripts" / "disk_optimize.sh",
             REPO_ROOT / "scripts" / "optimize_server.sh",
+            REPO_ROOT / "scripts" / "migrate_to_new_machine.sh",
         ]
         for p in sh_files:
             raw = p.read_bytes()
