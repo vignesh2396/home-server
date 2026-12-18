@@ -125,6 +125,7 @@ DEFAULT_CONFIG = {
     "pages_enabled": ["main", "weather", "system", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
+    "thought_categories": ["motivation", "discipline", "learning", "technology", "life", "tamil"],
     "night_mode": {
         "enabled": True,
         "start_hour": 23,
@@ -1019,7 +1020,8 @@ class DashboardState:
         }
         self.quote = {
             "text": "The secret of getting ahead is getting started.",
-            "author": "Mark Twain"
+            "author": "Mark Twain",
+            "category": "",
         }
         self.events = []
         self.alerts = []
@@ -1431,6 +1433,148 @@ def news_worker():
         else:
             time.sleep(120)
 
+# ================= CATEGORIZED THOUGHT BANK (daily rotation) =================
+# Local, offline-safe quotes. Categories can be enabled in dashboard_config.json
+# with "thought_categories": [...]. Tamil Thirukkural entries carry the English
+# meaning as the second line (used alone when no Tamil-capable font is installed).
+THOUGHT_HISTORY_PATH = os.path.join(CACHE_DIR, "thought_history.json")
+THOUGHT_BANK = {
+    "motivation": [
+        {"text": "The secret of getting ahead is getting started.", "author": "Mark Twain"},
+        {"text": "Well begun is half done.", "author": "Aristotle"},
+        {"text": "It always seems impossible until it is done.", "author": "Nelson Mandela"},
+        {"text": "Believe you can and you are halfway there.", "author": "Theodore Roosevelt"},
+        {"text": "Act as if what you do makes a difference. It does.", "author": "William James"},
+        {"text": "The best way to predict the future is to invent it.", "author": "Alan Kay"},
+    ],
+    "discipline": [
+        {"text": "We are what we repeatedly do. Excellence, then, is not an act, but a habit.", "author": "Will Durant"},
+        {"text": "Discipline is the bridge between goals and accomplishment.", "author": "Jim Rohn"},
+        {"text": "Small daily improvements over time lead to stunning results.", "author": "Robin Sharma"},
+        {"text": "You do not rise to the level of your goals. You fall to the level of your systems.", "author": "James Clear"},
+        {"text": "Motivation gets you going, but discipline keeps you growing.", "author": "John C. Maxwell"},
+    ],
+    "learning": [
+        {"text": "Live as if you were to die tomorrow. Learn as if you were to live forever.", "author": "Mahatma Gandhi"},
+        {"text": "An investment in knowledge pays the best interest.", "author": "Benjamin Franklin"},
+        {"text": "The more that you read, the more things you will know.", "author": "Dr. Seuss"},
+        {"text": "I am still learning.", "author": "Michelangelo"},
+        {"text": "Education is the most powerful weapon which you can use to change the world.", "author": "Nelson Mandela"},
+    ],
+    "technology": [
+        {"text": "Any sufficiently advanced technology is indistinguishable from magic.", "author": "Arthur C. Clarke"},
+        {"text": "Talk is cheap. Show me the code.", "author": "Linus Torvalds"},
+        {"text": "Premature optimization is the root of all evil.", "author": "Donald Knuth"},
+        {"text": "Simplicity is prerequisite for reliability.", "author": "Edsger W. Dijkstra"},
+        {"text": "Make it work, make it right, make it fast.", "author": "Kent Beck"},
+        {"text": "The purpose of computing is insight, not numbers.", "author": "Richard Hamming"},
+    ],
+    "life": [
+        {"text": "Life is what happens when you are busy making other plans.", "author": "John Lennon"},
+        {"text": "This too shall pass.", "author": "Persian proverb"},
+        {"text": "Happiness depends upon ourselves.", "author": "Aristotle"},
+        {"text": "In the middle of difficulty lies opportunity.", "author": "Albert Einstein"},
+        {"text": "Action is the foundational key to all success.", "author": "Pablo Picasso"},
+    ],
+    "tamil": [
+        {"text": "\u0b85\u0b95\u0bb0 \u0bae\u0bc1\u0ba4\u0bb2 \u0b8e\u0bb4\u0bc1\u0ba4\u0bcd\u0ba4\u0bc6\u0bb2\u0bcd\u0bb2\u0bbe\u0bae\u0bcd \u0b86\u0ba4\u0bbf \u0baa\u0b95\u0bb5\u0ba9\u0bcd \u0bae\u0bc1\u0ba4\u0bb1\u0bcd\u0bb1\u0bc7 \u0b89\u0bb2\u0b95\u0bc1.\nAs 'A' is the first of all letters, so the Eternal God is first in the world.",
+         "author": "Thirukkural 1"},
+        {"text": "\u0b95\u0bb1\u0bcd\u0bb1\u0ba4\u0ba9\u0bbe\u0bb2\u0bcd \u0b86\u0baf \u0baa\u0baf\u0ba9\u0bc6\u0ba9\u0bcd\u0b95\u0bca\u0bb2\u0bcd \u0bb5\u0bbe\u0bb2\u0bb1\u0bbf\u0bb5\u0ba9\u0bcd \u0ba8\u0bb1\u0bcd\u0bb1\u0bbe\u0bb3\u0bcd \u0ba4\u0bca\u0bb4\u0bbe\u0b85\u0bb0\u0bcd \u0b8e\u0ba9\u0bbf\u0ba9\u0bcd.\nWhat use is all learning if one does not bow before the pure wisdom's feet?",
+         "author": "Thirukkural 2"},
+        {"text": "\u0b92\u0bb4\u0bc1\u0b95\u0bcd\u0b95\u0bae\u0bcd \u0bb5\u0bbf\u0bb4\u0bc1\u0baa\u0bcd\u0baa\u0bae\u0bcd \u0ba4\u0bb0\u0bb2\u0bbe\u0ba9\u0bcd \u0b92\u0bb4\u0bc1\u0b95\u0bcd\u0b95\u0bae\u0bcd \u0b89\u0baf\u0bbf\u0bb0\u0bbf\u0ba9\u0bc1\u0bae\u0bcd \u0b93\u0bae\u0bcd\u0baa\u0baa\u0bcd \u0baa\u0b9f\u0bc1\u0bae\u0bcd.\nGood conduct gives eminence - guard it as carefully as your own life.",
+         "author": "Thirukkural 131"},
+        {"text": "\u0b95\u0bb1\u0bcd\u0b95 \u0b95\u0b9a\u0b9f\u0bb1\u0b95\u0bcd \u0b95\u0bb1\u0bcd\u0baa\u0bb5\u0bc8 \u0b95\u0bb1\u0bcd\u0bb1\u0baa\u0bbf\u0ba9\u0bcd \u0ba8\u0bbf\u0bb1\u0bcd\u0b95 \u0b85\u0ba4\u0bb1\u0bcd\u0b95\u0bc1\u0ba4\u0bcd \u0ba4\u0b95.\nLearn thoroughly what is worth learning, then stand by it.",
+         "author": "Thirukkural 391"},
+    ],
+}
+_TAMIL_FONT_OK = None
+
+
+def _tamil_font_available():
+    """True when fontconfig knows a Tamil-capable font (checked once)."""
+    global _TAMIL_FONT_OK
+    if _TAMIL_FONT_OK is not None:
+        return _TAMIL_FONT_OK
+    try:
+        res = subprocess.run(
+            ["fc-list", ":lang=ta", "family"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4,
+        )
+        _TAMIL_FONT_OK = bool((res.stdout or b"").strip())
+    except Exception:
+        _TAMIL_FONT_OK = False
+    return _TAMIL_FONT_OK
+
+
+def build_thought_pool(categories=None):
+    """Flatten the enabled thought categories into a list of {category, text, author}."""
+    if categories is None:
+        categories = CONFIG.get("thought_categories") or list(THOUGHT_BANK.keys())
+    pool = []
+    for cat in categories:
+        for item in THOUGHT_BANK.get(str(cat).lower(), []):
+            pool.append({"category": str(cat).lower(), "text": item["text"], "author": item["author"]})
+    return pool
+
+
+def _thought_history_read():
+    try:
+        with open(THOUGHT_HISTORY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _thought_history_write(data):
+    os.makedirs(os.path.dirname(THOUGHT_HISTORY_PATH), exist_ok=True)
+    tmp = f"{THOUGHT_HISTORY_PATH}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, THOUGHT_HISTORY_PATH)
+
+
+def pick_daily_thought(today=None):
+    """Deterministic daily pick: same thought all day, no repeats until the pool cycles."""
+    today = today or datetime.date.today()
+    iso = today.isoformat()
+    pool = build_thought_pool()
+    if not pool:
+        return None
+    hist = _thought_history_read()
+    if hist.get("last_date") == iso and isinstance(hist.get("current"), dict):
+        return hist["current"]
+    used = [str(k) for k in (hist.get("used") or [])]
+    if len(used) >= len(pool):
+        used = []  # full cycle complete: start again
+    rng = random.Random(today.toordinal())
+    order = list(range(len(pool)))
+    rng.shuffle(order)
+    chosen = None
+    for i in order:
+        it = pool[i]
+        key = f"{it['category']}|{it['text'][:48]}"
+        if key not in used:
+            chosen = (it, key)
+            break
+    if chosen is None:
+        it = pool[order[0]]
+        chosen = (it, f"{it['category']}|{it['text'][:48]}")
+    it, key = chosen
+    resolved = dict(it)
+    if it["category"] == "tamil" and not _tamil_font_available():
+        # No Tamil font installed: show only the English meaning
+        resolved["text"] = it["text"].split("\n", 1)[-1]
+    used.append(key)
+    try:
+        _thought_history_write({"last_date": iso, "current": resolved, "used": used[-500:]})
+    except Exception as e:
+        log_msg(f"Thought history write error: {e}")
+    return resolved
+
+
 _FALLBACK_QUOTES = [
     ("The secret of getting ahead is getting started.", "Mark Twain"),
     ("Simplicity is the ultimate sophistication.", "Leonardo da Vinci"),
@@ -1438,6 +1582,46 @@ _FALLBACK_QUOTES = [
     ("Small daily improvements over time lead to stunning results.", "Robin Sharma"),
     ("Action is the foundational key to all success.", "Pablo Picasso"),
 ]
+
+def _fetch_online_quote(cached_quote):
+    """Secondary quote source (used only when the local thought bank is empty)."""
+    try:
+        r_q = HTTP_SESSION.get("https://zenquotes.io/api/today", timeout=(5, 8), headers={"User-Agent": "Mozilla/5.0"})
+        if r_q.status_code == 200:
+            q_list = r_q.json()
+            if q_list and isinstance(q_list, list) and len(q_list) > 0:
+                q_obj = {
+                    "text": safe_tcl(q_list[0].get("q", "Keep moving forward.")),
+                    "author": safe_tcl(q_list[0].get("a", "Unknown")),
+                    "category": "online",
+                }
+                with STATE.lock:
+                    STATE.quote.update(q_obj)
+                    save_cache("quote", q_obj)
+                return True
+    except Exception as e:
+        try:
+            r_q2 = HTTP_SESSION.get("https://dummyjson.com/quotes/random", timeout=(5, 8), headers={"User-Agent": "Mozilla/5.0"})
+            if r_q2.status_code == 200:
+                qd = r_q2.json()
+                if qd.get("quote"):
+                    q_obj = {
+                        "text": safe_tcl(qd.get("quote")),
+                        "author": safe_tcl(qd.get("author", "Unknown")),
+                        "category": "online",
+                    }
+                    with STATE.lock:
+                        STATE.quote.update(q_obj)
+                        save_cache("quote", q_obj)
+                    return True
+        except Exception:
+            log_net_error("quote", f"Quote fetch error: {e}")
+            if not cached_quote:
+                qt, qa = random.choice(_FALLBACK_QUOTES)
+                with STATE.lock:
+                    STATE.quote.update({"text": qt, "author": qa})
+    return False
+
 
 def rates_and_quotes_worker():
     cached_rates = load_cache("rates")
@@ -1454,6 +1638,16 @@ def rates_and_quotes_worker():
     while True:
         rates_ok = False
         quote_ok = False
+        # Primary thought source: the local categorized bank (daily rotation, no repeats)
+        thought = pick_daily_thought()
+        if thought:
+            with STATE.lock:
+                STATE.quote.update({
+                    "text": thought["text"],
+                    "author": thought["author"],
+                    "category": thought.get("category", ""),
+                })
+            quote_ok = True
         try:
             r = HTTP_SESSION.get("https://open.er-api.com/v6/latest/USD", timeout=(5, 8), headers={"User-Agent": "Mozilla/5.0"})
             if r.status_code == 200:
@@ -1477,39 +1671,8 @@ def rates_and_quotes_worker():
         except Exception as e:
             log_net_error("rates", f"Rates fetch error: {e}")
 
-        try:
-            r_q = HTTP_SESSION.get("https://zenquotes.io/api/today", timeout=(5, 8), headers={"User-Agent": "Mozilla/5.0"})
-            if r_q.status_code == 200:
-                q_list = r_q.json()
-                if q_list and isinstance(q_list, list) and len(q_list) > 0:
-                    q_obj = {
-                        "text": safe_tcl(q_list[0].get("q", "Keep moving forward.")),
-                        "author": safe_tcl(q_list[0].get("a", "Unknown"))
-                    }
-                    with STATE.lock:
-                        STATE.quote.update(q_obj)
-                        save_cache("quote", q_obj)
-                    quote_ok = True
-        except Exception as e:
-            try:
-                r_q2 = HTTP_SESSION.get("https://dummyjson.com/quotes/random", timeout=(5, 8), headers={"User-Agent": "Mozilla/5.0"})
-                if r_q2.status_code == 200:
-                    qd = r_q2.json()
-                    if qd.get("quote"):
-                        q_obj = {
-                            "text": safe_tcl(qd.get("quote")),
-                            "author": safe_tcl(qd.get("author", "Unknown"))
-                        }
-                        with STATE.lock:
-                            STATE.quote.update(q_obj)
-                            save_cache("quote", q_obj)
-                        quote_ok = True
-            except Exception:
-                log_net_error("quote", f"Quote fetch error: {e}")
-                if not cached_quote:
-                    qt, qa = random.choice(_FALLBACK_QUOTES)
-                    with STATE.lock:
-                        STATE.quote.update({"text": qt, "author": qa})
+        if not thought:
+            quote_ok = _fetch_online_quote(cached_quote)
 
         if rates_ok and quote_ok:
             fail_backoff = 120
@@ -5019,6 +5182,10 @@ class DashboardApp:
         self.lbl_quote_author.config(text=safe_tcl(f"— {q['author']}"))
 
         # Thought of the day on the Main slide photo pane
+        thought_cat = (q.get("category") or "").strip().upper()
+        self.lbl_thought_tag.config(
+            text=f"THOUGHT FOR TODAY \u00b7 {thought_cat}" if thought_cat else "THOUGHT FOR TODAY"
+        )
         self.lbl_thought_text.config(text=safe_tcl(f"“{q['text']}”"))
         self.lbl_thought_author.config(text=safe_tcl(f"— {q['author']}"))
 

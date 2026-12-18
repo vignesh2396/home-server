@@ -98,6 +98,7 @@ apt-get install -y --no-install-recommends \
     python3-requests python3-feedparser python3-psutil \
     python3-opencv python3-numpy \
     ffmpeg fswebcam v4l-utils x11-xserver-utils \
+    fonts-lohit-taml \
     ufw
 
 if ask_yes "[2/8] Install AdGuard Home network-wide DNS ad-blocker (DNS :53, Web UI :8081)?"; then

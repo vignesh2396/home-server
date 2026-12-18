@@ -389,6 +389,40 @@ class TestFullStackV19(unittest.TestCase):
         )
         self.assertEqual(merged3[0]["kind"], "event")
 
+    def test_thought_bank_daily_rotation(self):
+        dash = self.dash
+        with tempfile.TemporaryDirectory() as td:
+            orig = dash.THOUGHT_HISTORY_PATH
+            try:
+                dash.THOUGHT_HISTORY_PATH = os.path.join(td, "thought_history.json")
+                d1 = datetime.date(2027, 3, 1)
+                first = dash.pick_daily_thought(today=d1)
+                self.assertIsNotNone(first)
+                self.assertIn("text", first)
+                # Same day -> stable (dashboard restarts don't change the thought)
+                self.assertEqual(dash.pick_daily_thought(today=d1)["text"], first["text"])
+                # Following days never repeat until the pool cycles
+                pool_size = len(dash.build_thought_pool())
+                seen = {first["text"]}
+                for i in range(1, min(10, pool_size)):
+                    it = dash.pick_daily_thought(today=d1 + datetime.timedelta(days=i))
+                    self.assertNotIn(it["text"], seen)
+                    seen.add(it["text"])
+                # After a full cycle repeats are allowed again
+                self.assertIsNotNone(dash.pick_daily_thought(today=d1 + datetime.timedelta(days=pool_size)))
+            finally:
+                dash.THOUGHT_HISTORY_PATH = orig
+
+        # Category preference filters the pool
+        pool = self.dash.build_thought_pool(["technology"])
+        self.assertTrue(pool)
+        self.assertTrue(all(p["category"] == "technology" for p in pool))
+        # Thirukkural entries carry Tamil script + English meaning
+        kurals = self.dash.THOUGHT_BANK["tamil"]
+        self.assertTrue(kurals)
+        self.assertTrue(any(any(0x0B80 <= ord(ch) <= 0x0BFF for ch in q["text"]) for q in kurals))
+        self.assertTrue(all("\n" in q["text"] for q in kurals))
+
     def test_flight_radius_api(self):
         try:
             _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 25})
