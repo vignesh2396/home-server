@@ -314,6 +314,25 @@ Windows 10 has no WSLg, so install an X server for Windows:
    curl -s "http://127.0.0.1:8765/api/status?token=<your-token>"
    ```
 
+#### Optional: Windows launcher app
+
+`windows-launcher/` contains a small Tk control panel for all of the above. Build it once:
+
+```powershell
+cd windows-launcher
+.\build.bat        # needs Python 3 + pip; produces dist\vickyhome-launcher.exe
+```
+
+Then just double-click `vickyhome-launcher.exe`. It gives you buttons to:
+
+- **Show window (VcXsrv)** - starts VcXsrv if needed and launches the dashboard as a real window
+- **Back to headless** - closes the window instance and restarts the systemd service
+- **Telegram bot** - Start / Restart / Stop
+- **Attach webcam** - runs `usbipd attach` and loads the WSL camera modules
+- **Open in browser (:8765)** - opens the Phone Remote (token is read from the WSL config)
+
+Status badges (wall display, bot, webcam, VcXsrv) refresh every 5 seconds.
+
 ### 6b. Webcam passthrough in WSL (usbipd)
 
 WSL2 does not see Windows USB devices directly. To test `/snap` and `/snapshot` with your real webcam:
