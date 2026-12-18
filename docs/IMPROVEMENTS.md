@@ -152,7 +152,8 @@ each as its own verified step.
    more tests (#11).
 3. **P2 done (first slice)**: installer profiles (`--profile full`), modularization phase 1
    (`vickyhome_media.py`).
-4. **Housekeeping**: merge `dev/lean-profile` -> `main` via PR; keep `features.txt` local.
+4. **Housekeeping**: `dev/lean-profile` was merged into `main` via PR #1 (merge commit `3f997c0`);
+   `origin/HEAD` still points at `main`. Keep `features.txt` local.
 
 ## Next development steps (approved 2026-12-18)
 
