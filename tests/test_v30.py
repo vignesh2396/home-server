@@ -168,6 +168,8 @@ class TestSyntaxAndBMP(unittest.TestCase):
         # Tech news digest is wired into installer, updater and backup, with a feed example
         self.assertIn("vickyhome-technews.timer", installer)
         self.assertIn("vickyhome-technews.timer", updater)
+        self.assertIn("vickyhome-trending.timer", installer)
+        self.assertIn("vickyhome-trending.timer", updater)
         self.assertIn("vickyhome-technews.json", backup)
         feeds = json.loads((REPO_ROOT / "config" / "vickyhome-technews.json.example").read_text(encoding="utf-8"))["feeds"]
         self.assertGreaterEqual(len(feeds), 10)
@@ -1207,6 +1209,51 @@ class TestFullStackV19(unittest.TestCase):
                 self.assertEqual(list(self.bot.load_news_seen()), ["fresh"])
             finally:
                 self.bot.TECH_NEWS_STATE_PATH = orig
+
+    def test_trending_digest(self):
+        bot = self.bot
+        # HTML summaries are stripped to plain text (tags removed, entities decoded)
+        items = bot.parse_feed_xml(
+            b'<rss version="2.0"><channel><item><title>owner/repo</title>'
+            b'<link>https://github.com/owner/repo</link>'
+            b'<description>&lt;p&gt;A cool &amp;amp; fast tool&lt;/p&gt;</description></item></channel></rss>'
+        )
+        self.assertEqual(items[0]["summary"], "A cool & fast tool")
+        repos = bot._trending_from_items(items)
+        self.assertEqual(repos[0]["name"], "owner/repo")
+        self.assertEqual(repos[0]["desc"], "A cool & fast tool")
+        # Duplicates collapse
+        self.assertEqual(len(bot._trending_from_items(items + items)), 1)
+
+        msg = bot.format_trending_digest(
+            [{"name": "o/r", "url": "https://github.com/o/r", "desc": "d", "stars": 1234}],
+            today=datetime.date(2027, 1, 3),
+        )
+        self.assertIn("Weekly GitHub Trending", msg)
+        self.assertIn("o/r", msg)
+        self.assertIn("1,234", msg)
+
+        # RSS failure falls back to the GitHub search API
+        orig = bot._http_get_text
+        calls = []
+
+        def fake_get(url, timeout=15):
+            calls.append(url)
+            if "GitHubTrendingRSS" in url:
+                raise RuntimeError("feed down")
+            return json.dumps({"items": [{
+                "full_name": "fallback/repo", "html_url": "https://github.com/fallback/repo",
+                "description": "x", "stargazers_count": 9,
+            }]})
+
+        try:
+            bot._http_get_text = fake_get
+            repos, err = bot.fetch_trending_repos()
+        finally:
+            bot._http_get_text = orig
+        self.assertIsNone(err)
+        self.assertEqual(repos[0]["name"], "fallback/repo")
+        self.assertTrue(any("api.github.com" in u for u in calls))
 
     def test_bot_conf_validation(self):
         bot = self.bot

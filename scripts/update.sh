@@ -100,6 +100,8 @@ for unit in \
     vickyhome-flight-recap.timer \
     vickyhome-technews.service \
     vickyhome-technews.timer \
+    vickyhome-trending.service \
+    vickyhome-trending.timer \
     vickyhome-watchdog.service \
     vickyhome-watchdog.timer \
     vickyhome-ai-healer.service \

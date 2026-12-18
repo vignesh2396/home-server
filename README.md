@@ -56,6 +56,7 @@ Plus: **news ticker**, **themes & night mode**, **festival celebration engine** 
 | **AI assistant** | `/ai <question>` (Gemini) with short chat memory |
 | **Daily briefing & flight recap** | 07:30 briefing, 21:00 flight recap (systemd timers) |
 | **Tech/AI/OSS news digest** | Hourly RSS digest (deduplicated, quiet 22:00-07:00); feeds in `/etc/vickyhome-technews.json` |
+| **Weekly GitHub Trending digest** | Sunday 09:00 message with the week's top repositories (`/trending` on demand) |
 | **Background flight/space alerts** | Notifies when aircraft are overhead or ISS passes are near |
 | **AI auto-healer** | Every 5 min: diagnoses RAM/CPU/disk/service issues and applies safe allowlisted fixes |
 | **SSH/sudo intrusion alerts** | Instant Telegram alert on logins, brute force and sudo use |
@@ -221,7 +222,7 @@ Dashboard:  /menu  /dash  /play  /pause  /slide  /theme  /celebrate  /banner
             /brightness  /timer  /night  /heal
 Security:   /security_on  /security_off  /security_status  /snapshot  /snap
 System/AI:  /health  /status  /temp  /ram  /top  /disk  /services  /adguard
-            /technews [on|off|feeds]  /ai  /clear  /flights  /recap  /sky  /briefing  /help
+            /technews [on|off|feeds]  /trending  /ai  /clear  /flights  /recap  /sky  /briefing  /help
 ```
 
 ---
@@ -394,7 +395,7 @@ On a real laptop this is unnecessary - the webcam is detected directly.
 | Watchdog status | `systemctl status vickyhome-watchdog.timer` and `/var/log/vickyhome-watchdog.log` |
 | AI healer status | `systemctl status vickyhome-ai-healer.timer`, or Telegram `/heal report` |
 
-Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00 and the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`).
+Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00, the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`) and the **GitHub Trending digest** every Sunday at 09:00.
 
 Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom URL), and `/etc/vickyhome-tgbot.conf` for `TECH_NEWS_MAX_PER_RUN`, `TECH_NEWS_MAX_PER_FEED`, `TECH_NEWS_MAX_AGE_HOURS`, `TECH_NEWS_QUIET_HOURS`, `TECH_NEWS_INCLUDE` / `TECH_NEWS_EXCLUDE`. In Telegram: `/technews` (latest now), `/technews feeds` (list sources), `/technews on|off` (toggle the hourly push). Preview without sending: `sudo -u vickybot python3 /usr/local/bin/vickyhome-telegram-bot.py --send-technews --dry-run`.
 

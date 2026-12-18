@@ -178,7 +178,9 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
         vickyhome-flight-recap.service \
         vickyhome-flight-recap.timer \
         vickyhome-technews.service \
-        vickyhome-technews.timer; do
+        vickyhome-technews.timer \
+        vickyhome-trending.service \
+        vickyhome-trending.timer; do
         install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
     done
     systemctl daemon-reload
@@ -187,7 +189,8 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
         vickyhome-auth-alert.service \
         vickyhome-briefing.timer \
         vickyhome-flight-recap.timer \
-        vickyhome-technews.timer
+        vickyhome-technews.timer \
+        vickyhome-trending.timer
     echo "  -> Telegram bot, auth alert & briefing/recap/tech-news timers enabled."
     echo "     Add your bot token/chat ID/Gemini key to /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf."
     echo "     Tech/AI/OSS news feeds: /etc/vickyhome-technews.json (hourly digest, quiet 22:00-07:00)."

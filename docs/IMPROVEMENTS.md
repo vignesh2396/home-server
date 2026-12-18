@@ -164,9 +164,10 @@ In the user's chosen order:
    auto-refreshing `<img>` every 5 s with an "unavailable" fallback. `imagemagick` added to the
    installer packages. Verified in WSL against the live Xvfb dashboard; tests cover auth,
    success/503 paths and the throttle.
-2. [ ] **Weekly GitHub Trending digest** - one Sunday message with the week's top repositories,
-   reusing the tech-news timer/feeds (`vickyhome-technews.json`, GitHub Trending RSS) with a
-   weekly schedule and 7-day dedup window.
+2. [x] **Weekly GitHub Trending digest** - `vickyhome-trending.timer` (Sunday 09:00) runs
+   `--send-trending`: top repos from the GitHub Trending weekly RSS, with the GitHub search API
+   (most-starred repos created in the last 7 days) as fallback. `/trending` sends it on demand.
+   Tests cover the HTML-summary stripping, dedupe, formatting and the API fallback.
 3. [ ] **Modularization phase 2** - split themes / slides / HTTP server out of `newdash25.py`
    (phase 1 extracted `vickyhome_media.py`). Each split is its own verified step with the full
    suite green before and after.

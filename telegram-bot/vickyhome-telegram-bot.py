@@ -7,6 +7,7 @@ import base64
 from collections import Counter, deque
 import datetime
 import glob
+import html
 import json
 import math
 import os
@@ -136,6 +137,7 @@ BOT_COMMANDS = [
     {"command": "services", "description": "Running & failed services"},
     {"command": "adguard", "description": "AdGuard Home ad-blocking stats"},
     {"command": "technews", "description": "Latest Tech/AI/OSS news digest (hourly push)"},
+    {"command": "trending", "description": "Top GitHub repos of the week"},
     {"command": "top", "description": "Top CPU processes"},
     {"command": "clear", "description": "Clear AI conversation memory"},
     {"command": "help", "description": "Show available commands"},
@@ -1640,6 +1642,7 @@ def cmd_help(_cfg):
         "/services - Service & daemon statuses\n"
         "/adguard - AdGuard Home DNS & block stats\n"
         "/technews [on|off|feeds] - Tech/AI/OSS news digest (hourly push)\n"
+        "/trending - Top GitHub repos of the week (Sunday digest)\n"
         "/help - Show this command list"
     )
 
@@ -3409,8 +3412,15 @@ def _local_tag(tag):
     return str(tag).rsplit("}", 1)[-1].lower()
 
 
+def _strip_html(text, limit=200):
+    """'<p>Hello &amp; bye</p>' -> 'Hello & bye' (tags removed, entities decoded, capped)."""
+    txt = re.sub(r"<[^>]+>", " ", text or "")
+    txt = html.unescape(txt)
+    return " ".join(txt.split())[:limit]
+
+
 def parse_feed_xml(xml_text):
-    """Parse RSS 2.0 / RDF / Atom with the stdlib. Returns [{title, link, published}]."""
+    """Parse RSS 2.0 / RDF / Atom with the stdlib. Returns [{title, link, published, summary}]."""
     import xml.etree.ElementTree as ET
 
     out = []
@@ -3421,7 +3431,7 @@ def parse_feed_xml(xml_text):
     for node in root.iter():
         if _local_tag(node.tag) not in ("item", "entry"):
             continue
-        title, link, pub = "", "", ""
+        title, link, pub, summary = "", "", "", ""
         for child in node:
             name = _local_tag(child.tag)
             if name == "title" and not title:
@@ -3431,8 +3441,10 @@ def parse_feed_xml(xml_text):
                     link = (child.attrib.get("href") or child.text or "").strip()
             elif name in ("pubdate", "published", "updated", "date") and not pub:
                 pub = (child.text or "").strip()
+            elif name in ("description", "summary", "content") and not summary:
+                summary = _strip_html(child.text or "")
         if title:
-            out.append({"title": title, "link": link, "published": pub})
+            out.append({"title": title, "link": link, "published": pub, "summary": summary})
     return out
 
 
@@ -3655,6 +3667,80 @@ def technews_run(cfg, dry_run=False, force=False):
     return format_technews_digest(_pick_balanced(fresh, limit, per_feed))
 
 
+# Weekly GitHub trending digest (reuses the tech-news timer system with its own weekly timer).
+GITHUB_TRENDING_FEEDS = [
+    "https://mshibanami.github.io/GitHubTrendingRSS/weekly/all.xml",
+    "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml",
+]
+
+
+def _trending_from_items(items, limit=8):
+    repos = []
+    seen = set()
+    for it in items:
+        name = (it.get("title") or "").strip()
+        url = (it.get("link") or "").strip()
+        if not name or not url.startswith("http"):
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        repos.append({"name": name[:60], "url": url, "desc": (it.get("summary") or "")[:150]})
+        if len(repos) >= limit:
+            break
+    return repos
+
+
+def fetch_trending_repos(limit=8):
+    """Top GitHub repos of the week: trending RSS first, GitHub search API as fallback."""
+    for url in GITHUB_TRENDING_FEEDS:
+        try:
+            repos = _trending_from_items(parse_feed_xml(_http_get_text(url)), limit)
+            if repos:
+                return repos, None
+        except Exception as e:
+            _log_throttled("trending_" + url, f"[trending] {url}: {e}", min_interval=600)
+    try:
+        since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)).strftime("%Y-%m-%d")
+        raw = _http_get_text(
+            "https://api.github.com/search/repositories"
+            f"?q=created:%3E{since}+stars:%3E20&sort=stars&order=desc&per_page={int(limit)}"
+        )
+        items = json.loads(raw).get("items") or []
+        repos = [
+            {
+                "name": it.get("full_name", ""),
+                "url": it.get("html_url", ""),
+                "desc": (it.get("description") or "")[:150],
+                "stars": it.get("stargazers_count", 0),
+            }
+            for it in items
+        ]
+        return (repos, None) if repos else ([], "empty trending list")
+    except Exception as e:
+        return [], str(e)
+
+
+def format_trending_digest(repos, today=None):
+    today = today or datetime.date.today()
+    lines = [f"\U0001F4C8 Weekly GitHub Trending \u00b7 {today.strftime('%d %b %Y')}", ""]
+    for i, rp in enumerate(repos, 1):
+        star_txt = f"  \u2b50 {int(rp['stars']):,}" if rp.get("stars") else ""
+        lines.append(f"{i}. {rp['name']}{star_txt}")
+        if rp.get("desc"):
+            lines.append(f"   {rp['desc'][:110]}")
+        lines.append(f"   {rp['url']}")
+    return "\n".join(lines)
+
+
+def cmd_trending(_cfg):
+    repos, err = fetch_trending_repos()
+    if not repos:
+        return f"Could not fetch GitHub trending right now ({err})."
+    return format_trending_digest(repos)
+
+
 def cmd_technews(cfg, arg=""):
     a = (arg or "").strip().lower()
     if a in ("feeds", "sources", "list"):
@@ -3702,6 +3788,7 @@ COMMANDS = {
     "/storage": cmd_disk,
     "/services": cmd_services,
     "/adguard": cmd_adguard,
+    "/trending": cmd_trending,
 }
 
 LAST_CMD_TS = 0.0
@@ -4026,6 +4113,18 @@ def main():
             print(text)
         else:
             _send_scheduled_report(token, chat_id, text, "technews")
+        return
+
+    if "--send-trending" in sys.argv[1:]:
+        repos, err = fetch_trending_repos()
+        if not repos:
+            print(f"trending fetch failed: {err}", file=sys.stderr, flush=True)
+            sys.exit(1)
+        text = format_trending_digest(repos)
+        if "--dry-run" in sys.argv[1:]:
+            print(text)
+        else:
+            _send_scheduled_report(token, chat_id, text, "trending")
         return
 
     _set_security_armed_flag(False)
