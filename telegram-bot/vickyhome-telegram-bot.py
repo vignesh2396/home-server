@@ -1143,6 +1143,9 @@ class _ClipRecorder:
             "-pix_fmt", "yuv420p",
         ]
         if self.segment_seconds > 0:
+            # Force a keyframe at every segment boundary - the segment muxer can only
+            # split at keyframes (x264 otherwise emits one every ~10 s).
+            cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{self.segment_seconds})"]
             cmd += ["-f", "segment", "-segment_time", str(self.segment_seconds), "-reset_timestamps", "1"]
         else:
             cmd += ["-movflags", "+faststart"]
