@@ -148,13 +148,21 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
     install -m 0644 "${REPO_DIR}/udev/99-usb-webcam-power.rules" /etc/udev/rules.d/99-usb-webcam-power.rules
     udevadm control --reload-rules && udevadm trigger --subsystem-match=usb || true
 
+    if [ ! -f /etc/vickyhome-technews.json ]; then
+        cp "${REPO_DIR}/config/vickyhome-technews.json.example" /etc/vickyhome-technews.json
+        chown root:root /etc/vickyhome-technews.json
+        chmod 0644 /etc/vickyhome-technews.json
+    fi
+
     for unit in \
         vickyhome-telegram-bot.service \
         vickyhome-auth-alert.service \
         vickyhome-briefing.service \
         vickyhome-briefing.timer \
         vickyhome-flight-recap.service \
-        vickyhome-flight-recap.timer; do
+        vickyhome-flight-recap.timer \
+        vickyhome-technews.service \
+        vickyhome-technews.timer; do
         install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
     done
     systemctl daemon-reload
@@ -162,9 +170,11 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
         vickyhome-telegram-bot.service \
         vickyhome-auth-alert.service \
         vickyhome-briefing.timer \
-        vickyhome-flight-recap.timer
-    echo "  -> Telegram bot, auth alert & daily briefing/recap timers enabled."
+        vickyhome-flight-recap.timer \
+        vickyhome-technews.timer
+    echo "  -> Telegram bot, auth alert & briefing/recap/tech-news timers enabled."
     echo "     Add your bot token/chat ID/Gemini key to /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf."
+    echo "     Tech/AI/OSS news feeds: /etc/vickyhome-technews.json (hourly digest, quiet 22:00-07:00)."
 fi
 
 if ask_yes "[6/8] Install AI Auto-Healer (allowlisted self-healing, 5-min timer)?"; then

@@ -32,8 +32,8 @@ Restore mode (run on the new machine after install.sh):
   -h, --help        Show this help
 
 What is migrated: /etc/vickyhome-tgbot.conf, /etc/vickyhome-alerts.conf,
-/etc/vickyhome-ai-healer.conf, ~/dashboard_config.json, ~/dashboard_events.json,
-~/.config/autostart/dashboard.desktop (and optionally AdGuard Home config).
+/etc/vickyhome-ai-healer.conf, /etc/vickyhome-technews.json, ~/dashboard_config.json,
+~/dashboard_events.json, ~/.config/autostart/dashboard.desktop (and optionally AdGuard Home config).
 Still manual on the new machine: AdGuard first-run/routing and `sudo tailscale up`.
 EOT
 }
@@ -102,6 +102,7 @@ if [ -n "$RESTORE_FILE" ]; then
     restore_file "$STAGE/etc/vickyhome-tgbot.conf"    /etc/vickyhome-tgbot.conf    "$TGBOT_MODE" "$TGBOT_OWNER"
     restore_file "$STAGE/etc/vickyhome-alerts.conf"   /etc/vickyhome-alerts.conf   "0640" "root:root"
     restore_file "$STAGE/etc/vickyhome-ai-healer.conf" /etc/vickyhome-ai-healer.conf "0600" "root:root"
+    restore_file "$STAGE/etc/vickyhome-technews.json" /etc/vickyhome-technews.json "0644" "root:root"
 
     for f in dashboard_config.json dashboard_events.json; do
         src="$(find "$STAGE/home" -name "$f" -type f 2>/dev/null | head -n 1)"
@@ -153,6 +154,7 @@ echo "Collecting configs..."
 add_file "/etc/vickyhome-tgbot.conf"  "etc/vickyhome-tgbot.conf"
 add_file "/etc/vickyhome-alerts.conf" "etc/vickyhome-alerts.conf"
 add_file "/etc/vickyhome-ai-healer.conf" "etc/vickyhome-ai-healer.conf"
+add_file "/etc/vickyhome-technews.json" "etc/vickyhome-technews.json"
 add_file "${TARGET_HOME}/dashboard_config.json" "home/${TARGET_USER}/dashboard_config.json"
 add_file "${TARGET_HOME}/dashboard_events.json" "home/${TARGET_USER}/dashboard_events.json"
 add_file "${TARGET_HOME}/.config/autostart/dashboard.desktop" "home/${TARGET_USER}/.config/autostart/dashboard.desktop"

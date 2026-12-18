@@ -19,6 +19,14 @@ DASH_TOKEN=CHANGE_ME_TOKEN
 FLIGHT_ALERTS=1
 SPACE_ALERTS=1
 
+# Tech/AI/OSS news digest (hourly vickyhome-technews.timer push; /technews on|off|feeds)
+# Feed list lives in /etc/vickyhome-technews.json (see config/vickyhome-technews.json.example)
+# TECH_NEWS_MAX_PER_RUN=5          # max headlines per digest
+# TECH_NEWS_MAX_AGE_HOURS=48       # ignore items older than this
+# TECH_NEWS_QUIET_HOURS=22-7       # no messages during these hours (catch-up at 7)
+# TECH_NEWS_INCLUDE=              # only items containing one of these keywords (comma-separated)
+# TECH_NEWS_EXCLUDE=horoscope,astrology,celebrity,gossip
+
 # Optional v1.5 scheduled auto-arm/disarm window for USB security webcam (24h HH:MM-HH:MM, blank=disabled)
 # SECURITY_SCHEDULE=23:00-06:00
 

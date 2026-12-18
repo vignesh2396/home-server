@@ -158,6 +158,14 @@ class TestSyntaxAndBMP(unittest.TestCase):
         ):
             self.assertIn("GEMINI_MODEL=gemini-flash-latest", p.read_text(encoding="utf-8"))
 
+        # Tech news digest is wired into installer, updater and backup, with a feed example
+        self.assertIn("vickyhome-technews.timer", installer)
+        self.assertIn("vickyhome-technews.timer", updater)
+        self.assertIn("vickyhome-technews.json", backup)
+        feeds = json.loads((REPO_ROOT / "config" / "vickyhome-technews.json.example").read_text(encoding="utf-8"))["feeds"]
+        self.assertGreaterEqual(len(feeds), 10)
+        self.assertTrue(all(f.get("url", "").startswith("https://") for f in feeds))
+
 
 class TestFullStackV19(unittest.TestCase):
     @classmethod
@@ -825,6 +833,85 @@ class TestFullStackV19(unittest.TestCase):
             self.assertEqual(cam["index"], 0)
             self.assertEqual(cam["kind"], "builtin")
             self.assertTrue(cam["by_id"].endswith("-video-index0"))
+
+    def test_technews_parsing_dedup_and_quiet_hours(self):
+        bot = self.bot
+        rss = (
+            '<rss version="2.0"><channel><title>Feed</title>'
+            '<item><title>Agentic AI is here</title><link>https://example.com/a?utm_source=x</link>'
+            '<pubDate>Tue, 16 Dec 2026 10:00:00 GMT</pubDate></item>'
+            '<item><title>Second story</title><link>https://example.com/b</link></item>'
+            '</channel></rss>'
+        )
+        items = bot.parse_feed_xml(rss)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["title"], "Agentic AI is here")
+        atom = (
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><title>Atom entry</title><link rel="alternate" href="https://example.org/x"/>'
+            '<updated>2026-12-16T08:00:00Z</updated></entry></feed>'
+        )
+        a = bot.parse_feed_xml(atom)
+        self.assertEqual(len(a), 1)
+        self.assertEqual(a[0]["link"], "https://example.org/x")
+
+        # Tracking params are stripped so the same story dedups across feeds
+        self.assertEqual(
+            bot._canonical_link("https://Example.com/a/?utm_source=x&id=2"),
+            bot._canonical_link("https://example.com/a?id=2"),
+        )
+        self.assertEqual(bot.parse_hour_range("22-7"), (22 * 60, 7 * 60))
+        self.assertEqual(bot.parse_hour_range("22:30-07:15"), (22 * 60 + 30, 7 * 60 + 15))
+        self.assertIsNone(bot.parse_hour_range("nope"))
+        self.assertIsNotNone(bot._parse_pub_ts("Tue, 16 Dec 2026 10:00:00 GMT"))
+        self.assertIsNotNone(bot._parse_pub_ts("2026-12-16T08:00:00Z"))
+
+        dig = bot.format_technews_digest([{"label": "AI", "title": "Hello", "link": "https://example.com/a"}])
+        self.assertIn("[AI] Hello", dig)
+        self.assertIn("https://example.com/a", dig)
+
+        with tempfile.TemporaryDirectory() as td:
+            orig = (bot.TECH_NEWS_STATE_PATH, bot.TECH_NEWS_SETTINGS_PATH, bot.TECH_NEWS_CONFIG_PATH, bot.fetch_tech_news_items)
+            try:
+                bot.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
+                bot.TECH_NEWS_SETTINGS_PATH = os.path.join(td, "settings.json")
+                bot.TECH_NEWS_CONFIG_PATH = os.path.join(td, "feeds.json")
+                fake = [
+                    {"title": "Agentic AI news", "link": "https://example.com/a", "published": "", "label": "AI"},
+                    {"title": "Agentic AI news", "link": "https://other.com/a", "published": "", "label": "HN"},
+                    {"title": "Old story", "link": "https://example.com/old", "published": "", "label": "AI"},
+                    {"title": "Horoscope today", "link": "https://example.com/h", "published": "", "label": "AI"},
+                ]
+                bot.fetch_tech_news_items = lambda feeds=None: list(fake)
+                cfg = {"TECH_NEWS_EXCLUDE": "horoscope", "TECH_NEWS_QUIET_HOURS": ""}
+                fresh, total = bot.collect_tech_news(cfg)
+                self.assertEqual(total, 4)
+                # duplicate title across feeds and excluded keyword are dropped
+                self.assertEqual([f["title"] for f in fresh], ["Agentic AI news", "Old story"])
+
+                digest = bot.technews_run(cfg)
+                self.assertIn("Agentic AI news", digest)
+                self.assertTrue(os.path.exists(bot.TECH_NEWS_STATE_PATH))
+                self.assertEqual(bot.technews_run(cfg), "")  # nothing new on the second run
+
+                bot.save_news_settings({"enabled": False})
+                bot.fetch_tech_news_items = lambda feeds=None: [
+                    {"title": "Fresh item", "link": "https://example.com/f", "published": "", "label": "AI"}
+                ]
+                self.assertEqual(bot.technews_run(cfg), "")  # /technews off disables pushes
+                bot.save_news_settings({"enabled": True})
+
+                now = datetime.datetime.now()
+                cfg_q = {"TECH_NEWS_QUIET_HOURS": f"{now.hour}-{(now.hour + 1) % 24}"}
+                self.assertEqual(bot.technews_run(cfg_q), "")  # quiet hours: skipped, not marked seen
+                self.assertIn("Fresh item", bot.technews_run(cfg_q, force=True))
+            finally:
+                (
+                    bot.TECH_NEWS_STATE_PATH,
+                    bot.TECH_NEWS_SETTINGS_PATH,
+                    bot.TECH_NEWS_CONFIG_PATH,
+                    bot.fetch_tech_news_items,
+                ) = orig
 
     def test_telegram_security_schedule_and_auth_helpers(self):
         sched = self.bot.parse_security_schedule("23:00-06:00")

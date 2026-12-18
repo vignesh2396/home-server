@@ -91,12 +91,17 @@ for unit in \
     vickyhome-briefing.timer \
     vickyhome-flight-recap.service \
     vickyhome-flight-recap.timer \
+    vickyhome-technews.service \
+    vickyhome-technews.timer \
     vickyhome-watchdog.service \
     vickyhome-watchdog.timer \
     vickyhome-ai-healer.service \
     vickyhome-ai-healer.timer; do
     install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
 done
+if [ ! -f /etc/vickyhome-technews.json ] && [ -f "${REPO_DIR}/config/vickyhome-technews.json.example" ]; then
+    install -m 0644 "${REPO_DIR}/config/vickyhome-technews.json.example" /etc/vickyhome-technews.json
+fi
 install -m 0644 "${REPO_DIR}/udev/99-usb-webcam-power.rules" /etc/udev/rules.d/99-usb-webcam-power.rules
 udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload

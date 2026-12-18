@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Tech/AI/OSS News Digest Timer
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

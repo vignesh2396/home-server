@@ -26,6 +26,7 @@ CANDIDATES=(
     "/etc/vickyhome-tgbot.conf"
     "/etc/vickyhome-alerts.conf"
     "/etc/vickyhome-ai-healer.conf"
+    "/etc/vickyhome-technews.json"
     "/etc/udev/rules.d/99-usb-webcam-power.rules"
 )
 

@@ -1,0 +1,17 @@
+{
+  "feeds": [
+    {"label": "HN", "url": "https://hnrss.org/frontpage", "enabled": true},
+    {"label": "GITHUB", "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml", "enabled": true},
+    {"label": "AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/", "enabled": true},
+    {"label": "AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml", "enabled": true},
+    {"label": "AI", "url": "https://venturebeat.com/category/ai/feed/", "enabled": true},
+    {"label": "AGENTIC", "url": "https://blog.langchain.dev/rss/", "enabled": true},
+    {"label": "LLM", "url": "https://simonwillison.net/atom/everything/", "enabled": true},
+    {"label": "TECH", "url": "https://feeds.arstechnica.com/arstechnica/index", "enabled": true},
+    {"label": "TECH", "url": "https://www.theregister.com/Headlines.atom", "enabled": true},
+    {"label": "FOSS", "url": "https://itsfoss.com/feed/", "enabled": true},
+    {"label": "OSS", "url": "https://opensource.com/feed", "enabled": true},
+    {"label": "DEV", "url": "https://lobste.rs/rss", "enabled": true},
+    {"label": "GITHUB", "url": "https://github.blog/feed/", "enabled": true}
+  ]
+}
