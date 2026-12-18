@@ -187,6 +187,11 @@ DEFAULT_CONFIG = {
         "username": "admin",
         "password": ""
     },
+    "metrics": {
+        "enabled": True,
+        "sample_seconds": 300,
+        "retention_days": 7,
+    },
     "flights": {
         "enabled": True,
         "radius_km": 10,
@@ -1122,6 +1127,97 @@ def compute_health_score(sys_stats, alerts_cfg=None):
     else:
         grade = "CRITICAL"
     return score, grade, issues
+
+
+# ================= METRICS (Prometheus text + bounded history) =================
+METRICS_HISTORY_PATH = os.path.join(CACHE_DIR, "metrics_history.json")
+METRICS_LOCK = threading.Lock()
+
+
+def build_metrics_text(sys_stats, health_score=None):
+    """Prometheus text exposition (0.0.4) for the wall dashboard metrics."""
+    s = sys_stats or {}
+    svcs = s.get("services") or {}
+
+    def num(v):
+        try:
+            return f"{float(v):g}"
+        except (TypeError, ValueError):
+            return "0"
+
+    rows = [
+        ("vickyhome_cpu_percent", "CPU usage percent", num(s.get("cpu_percent", 0))),
+        ("vickyhome_cpu_temp_celsius", "CPU temperature in Celsius", num(s.get("cpu_temp", 0))),
+        ("vickyhome_cpu_cores", "CPU core count", num(s.get("cpu_cores", 0))),
+        ("vickyhome_ram_percent", "RAM usage percent", num(s.get("ram_percent", 0))),
+        ("vickyhome_ram_used_mb", "RAM used in MB", num(s.get("ram_used_mb", 0))),
+        ("vickyhome_ram_total_mb", "RAM total in MB", num(s.get("ram_total_mb", 0))),
+        ("vickyhome_ram_available_mb", "RAM available in MB", num(s.get("ram_avail_mb", 0))),
+        ("vickyhome_disk_percent", "Root filesystem usage percent", num(s.get("disk_percent", 0))),
+        ("vickyhome_disk_free_gb", "Root filesystem free GB", num(s.get("disk_free_gb", 0))),
+        ("vickyhome_net_rx_kbps", "Network receive KB per second", num(s.get("net_rx_kbs", 0))),
+        ("vickyhome_net_tx_kbps", "Network transmit KB per second", num(s.get("net_tx_kbs", 0))),
+        ("vickyhome_services_up", "Core services up", num(sum(1 for v in svcs.values() if v))),
+        ("vickyhome_services_down", "Core services down", num(sum(1 for v in svcs.values() if not v))),
+        ("vickyhome_health_score", "Unified server health score (0-100)", num(health_score if health_score is not None else 0)),
+    ]
+    lines = []
+    for name, help_txt, value in rows:
+        lines.append(f"# HELP {name} {help_txt}")
+        lines.append(f"# TYPE {name} gauge")
+        lines.append(f"{name} {value}")
+    return "\n".join(lines) + "\n"
+
+
+def _load_metrics_history():
+    try:
+        with open(METRICS_HISTORY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def append_metrics_sample(history, sample, interval_sec=300, retention_days=7):
+    """Pure: append sample if the last one is older than interval_sec; trim expired points."""
+    cutoff = sample["ts"] - retention_days * 86400
+    trimmed = [p for p in history if isinstance(p, dict) and p.get("ts", 0) >= cutoff]
+    if trimmed and sample["ts"] - trimmed[-1].get("ts", 0) < interval_sec:
+        return trimmed, False
+    trimmed.append(sample)
+    max_points = int(retention_days * 86400 / max(30, interval_sec)) + 10
+    return trimmed[-max_points:], True
+
+
+def record_metrics_sample(sys_stats):
+    """Persist a bounded CPU/RAM/disk/temp history sample for long-term graphs."""
+    m_cfg = CONFIG.get("metrics", {})
+    if not m_cfg.get("enabled", True):
+        return
+    try:
+        interval = max(30, int(m_cfg.get("sample_seconds", 300)))
+        retention = max(1.0, float(m_cfg.get("retention_days", 7)))
+    except (TypeError, ValueError):
+        interval, retention = 300, 7.0
+    sample = {
+        "ts": int(time.time()),
+        "cpu": round(float(sys_stats.get("cpu_percent", 0)), 1),
+        "ram": round(float(sys_stats.get("ram_percent", 0)), 1),
+        "disk": round(float(sys_stats.get("disk_percent", 0)), 1),
+        "temp": round(float(sys_stats.get("cpu_temp", 0)), 1),
+    }
+    with METRICS_LOCK:
+        new_hist, changed = append_metrics_sample(_load_metrics_history(), sample, interval, retention)
+        if not changed:
+            return
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp = f"{METRICS_HISTORY_PATH}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new_hist, f)
+            os.replace(tmp, METRICS_HISTORY_PATH)
+        except Exception as e:
+            log_msg(f"Metrics history write error: {e}")
 
 
 def record_alert_event(kind, message, priority="info"):
@@ -2079,6 +2175,10 @@ def system_stats_worker():
                         STATE.alerts.append("[ALERT] Internet connection down")
                 else:
                     STATE.alerts = [a for a in STATE.alerts if "Internet connection down" not in a]
+
+                sys_snapshot = dict(STATE.system)
+
+            record_metrics_sample(sys_snapshot)
 
             if inet_ms == "Offline" and not prev_inet_offline:
                 prev_inet_offline = True
@@ -3191,6 +3291,31 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
             return
 
+        if parsed.path == "/api/metrics":
+            with STATE.lock:
+                s_snap = dict(STATE.system)
+                h_score = STATE.health_score
+            body = build_metrics_text(s_snap, h_score).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/metrics/history":
+            params = urllib.parse.parse_qs(parsed.query)
+            try:
+                hours = max(1, min(168, int(params.get("hours", ["24"])[0])))
+            except (TypeError, ValueError):
+                hours = 24
+            with METRICS_LOCK:
+                hist = _load_metrics_history()
+            cutoff = time.time() - hours * 3600
+            self._send_json({"hours": hours, "samples": [p for p in hist if p.get("ts", 0) >= cutoff]})
+            return
+
         if parsed.path == "/api/preview":
             data, ctype, err = get_wall_preview()
             if data is None:
@@ -3459,6 +3584,11 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     <div class="card">
       <h2>Live Wall Preview <span id="pvLbl" style="color:#64748B;font-size:0.72rem;">auto 5s</span></h2>
       <img id="pvImg" alt="wall preview" style="width:100%;border-radius:10px;border:1px solid #1E293B;background:#050912;min-height:120px;" />
+    </div>
+
+    <div class="card">
+      <h2>24h Resources <span id="mgLbl" style="color:#64748B;font-size:0.72rem;">CPU · RAM · DISK</span></h2>
+      <canvas id="mgCanvas" style="width:100%;height:120px;background:#050912;border-radius:10px;border:1px solid #1E293B;display:block;"></canvas>
     </div>
 
     <div class="card">
@@ -3829,6 +3959,46 @@ document.getElementById('pvImg').onload = function() {{
 }};
 setInterval(refreshPreview, 5000);
 refreshPreview();
+
+// 24h resource graph (CPU / RAM / DISK) from /api/metrics/history
+function drawMetricsGraph(samples) {{
+  const cv = document.getElementById('mgCanvas');
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.width = Math.max(1, cv.clientWidth) * dpr;
+  const H = cv.height = 120 * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = '#1E293B';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {{
+    const y = H * i / 4;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }}
+  if (!samples || samples.length < 2) return;
+  const series = [['cpu', '#38BDF8'], ['ram', '#34D399'], ['disk', '#F59E0B']];
+  for (const [key, color] of series) {{
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    samples.forEach((s, i) => {{
+      const x = W * i / (samples.length - 1);
+      const y = H - (Math.min(100, Math.max(0, s[key] || 0)) / 100) * H;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }});
+    ctx.stroke();
+  }}
+}}
+async function refreshMetricsGraph() {{
+  try {{
+    const r = await fetch('/api/metrics/history?hours=24&token=' + encodeURIComponent(token));
+    const d = await r.json();
+    drawMetricsGraph(d.samples || []);
+    document.getElementById('mgLbl').textContent =
+      (d.samples || []).length + ' samples · CPU · RAM · DISK';
+  }} catch (e) {{}}
+}}
+setInterval(refreshMetricsGraph, 60000);
+refreshMetricsGraph();
 </script>
 </body>
 </html>

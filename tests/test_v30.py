@@ -468,6 +468,54 @@ class TestFullStackV19(unittest.TestCase):
             self.dash._capture_wall_png = orig_cap
             self.dash._WALL_PREVIEW.update(ts=0.0, data=b"", ctype="")
 
+    def test_metrics_endpoint_and_history(self):
+        # Prometheus text includes the documented gauges
+        txt = self.dash.build_metrics_text(
+            {"cpu_percent": 12.5, "ram_total_mb": 8000, "ram_used_mb": 4000, "services": {"A": True, "B": False}},
+            health_score=77,
+        )
+        self.assertIn("# TYPE vickyhome_cpu_percent gauge", txt)
+        self.assertIn("vickyhome_cpu_percent 12.5", txt)
+        self.assertIn("vickyhome_services_up 1", txt)
+        self.assertIn("vickyhome_services_down 1", txt)
+        self.assertIn("vickyhome_health_score 77", txt)
+        self.assertTrue(txt.endswith("\n"))
+
+        # Bounded history: interval throttle, retention trim
+        hist = [{"ts": 1000, "cpu": 1}, {"ts": 2000, "cpu": 2}]
+        _, changed = self.dash.append_metrics_sample(hist, {"ts": 2100, "cpu": 3}, interval_sec=300, retention_days=7)
+        self.assertFalse(changed)
+        new_hist, changed = self.dash.append_metrics_sample(hist, {"ts": 2500, "cpu": 3}, interval_sec=300, retention_days=7)
+        self.assertTrue(changed)
+        self.assertEqual(new_hist[-1]["ts"], 2500)
+        trimmed, _ = self.dash.append_metrics_sample(
+            [{"ts": 100, "cpu": 9}], {"ts": 8 * 86400, "cpu": 5}, interval_sec=300, retention_days=7
+        )
+        self.assertEqual([p["ts"] for p in trimmed], [8 * 86400])
+
+        # HTTP: metrics text and history JSON are token protected
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("/api/metrics", token="WRONG")
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+        code, hdrs, body = self._req("/api/metrics")
+        self.assertEqual(code, 200)
+        self.assertIn("text/plain", hdrs.get("Content-Type", ""))
+        self.assertIn("vickyhome_health_score", body.decode("utf-8"))
+
+        orig = self.dash.METRICS_HISTORY_PATH
+        try:
+            self.dash.METRICS_HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "metrics_history.json")
+            now = self.bot.time.time()
+            with open(self.dash.METRICS_HISTORY_PATH, "w", encoding="utf-8") as f:
+                json.dump([{"ts": int(now - 7200), "cpu": 10}, {"ts": int(now - 60), "cpu": 20}], f)
+            _, _, body = self._req("/api/metrics/history?hours=1")
+            samples = json.loads(body.decode("utf-8"))["samples"]
+            self.assertEqual(len(samples), 1)
+            self.assertEqual(samples[0]["cpu"], 20)
+        finally:
+            self.dash.METRICS_HISTORY_PATH = orig
+
     def test_flight_radius_api(self):
         try:
             _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 25})

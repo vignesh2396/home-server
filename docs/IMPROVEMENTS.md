@@ -171,5 +171,8 @@ In the user's chosen order:
 3. [ ] **Modularization phase 2** - split themes / slides / HTTP server out of `newdash25.py`
    (phase 1 extracted `vickyhome_media.py`). Each split is its own verified step with the full
    suite green before and after.
-4. [ ] **Metrics endpoint** - `/api/metrics` (Prometheus-style) plus bounded CPU/RAM/disk history
-   and a graph view; ring buffers only, no unbounded growth.
+4. [x] **Metrics endpoint** - `/api/metrics` serves Prometheus text (CPU, temp, cores, RAM,
+   disk, network, services up/down, health). `/api/metrics/history?hours=N` returns bounded
+   CPU/RAM/disk/temp samples persisted every `metrics.sample_seconds` (default 300 s) with
+   `metrics.retention_days` (default 7) trimming; the Phone Remote draws a 24h graph. Tests cover
+   the text format, interval throttle, retention trim and both endpoints.

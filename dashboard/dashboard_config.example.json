@@ -94,6 +94,11 @@
     "username": "YOUR_ADGUARD_USER",
     "password": "CHANGE_ME_ADGUARD_PASSWORD"
   },
+  "metrics": {
+    "enabled": true,
+    "sample_seconds": 300,
+    "retention_days": 7
+  },
   "flights": {
     "enabled": true,
     "radius_nm": 5.4,
