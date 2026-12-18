@@ -202,6 +202,7 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 | `Space` | Pause/resume auto-rotation |
 | `S` | Jump to Sky Dome (on it: `1-3` picks ISS passes) |
 | `M` | Flight Radar / route map |
+| `+` / `-` | Radar zoom in / out (5-100 km range, also `/radar` in Telegram) |
 | `T` | Cycle theme (Day / Evening / Night / OLED) |
 | `E` | Preview celebration themes |
 | `D` | Night Clock screen (any key wakes) |
