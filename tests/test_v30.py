@@ -857,6 +857,13 @@ class TestFullStackV19(unittest.TestCase):
         help_txt = self.bot.cmd_help(bot_cfg)
         self.assertNotIn("/cinema", help_txt)
         self.assertIn("/menu", help_txt)
+        # Flight alert location card renders a real JPEG (home + aircraft direction/distance)
+        card = self.bot.render_flight_location_card(
+            {"callsign": "TEST123", "dist_km": 4.2, "compass": "NE", "alt_ft": 12000,
+             "speed_kmh": 400, "aircraft": "A320"}, "Chennai"
+        )
+        self.assertTrue(card and card.startswith(b"\xff\xd8"))
+
         # Health service list trimmed to lean profile
         svc_pairs = dict(self.bot.MONITORED_SERVICES)
         for archived in ("Projector Cinema", "Copyparty", "FileBrowser", "Samba SMB", "Samba NMB"):

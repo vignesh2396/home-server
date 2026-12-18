@@ -2830,6 +2830,82 @@ def cmd_flight_recap(_cfg):
     return build_flight_recap()
 
 
+_COMPASS_ANGLES = {
+    "N": 0, "NNE": 22.5, "NE": 45, "ENE": 67.5, "E": 90, "ESE": 112.5, "SE": 135, "SSE": 157.5,
+    "S": 180, "SSW": 202.5, "SW": 225, "WSW": 247.5, "W": 270, "WNW": 292.5, "NW": 315, "NNW": 337.5,
+}
+
+
+def render_flight_location_card(fl, loc="Chennai", size=(640, 480)):
+    """Radar-style card showing an aircraft relative to home. Returns JPEG bytes or None."""
+    try:
+        from io import BytesIO as _BIO
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None
+    try:
+        W, H = size
+        img = Image.new("RGB", (W, H), (6, 13, 26))
+        d = ImageDraw.Draw(img)
+        try:
+            f_big = ImageFont.truetype("DejaVuSans-Bold.ttf", 20)
+            f_med = ImageFont.truetype("DejaVuSans-Bold.ttf", 14)
+            f_small = ImageFont.truetype("DejaVuSans.ttf", 11)
+        except Exception:
+            f_big = f_med = f_small = ImageFont.load_default()
+
+        cx, cy = W // 2, H // 2 + 14
+        max_r = min(W, H) // 2 - 46
+        dist = max(0.0, float(fl.get("dist_km") or 0.0))
+        radius = max(dist * 1.3, 3.0)
+        px_per_km = max_r / radius
+
+        d.text((14, 10), "FLIGHT LOCATION", font=f_big, fill=(56, 189, 248))
+        d.text((W - 14, 16), f"from {loc}", font=f_small, fill=(148, 163, 184), anchor="ra")
+
+        # Range rings with km labels
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            r = int(max_r * frac)
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(30, 58, 95), width=1)
+            d.text((cx + 4, cy - r - 13), f"{radius * frac:.0f} km", font=f_small, fill=(100, 116, 139))
+        # Crosshair + compass
+        d.line((cx - max_r, cy, cx + max_r, cy), fill=(22, 45, 76))
+        d.line((cx, cy - max_r, cx, cy + max_r), fill=(22, 45, 76))
+        for lbl, dx, dy in (("N", 0, -max_r - 14), ("S", 0, max_r + 2), ("E", max_r + 4, -6), ("W", -max_r - 14, -6)):
+            d.text((cx + dx, cy + dy), lbl, font=f_small, fill=(100, 116, 139))
+
+        # Home position
+        d.ellipse((cx - 6, cy - 6, cx + 6, cy + 6), fill=(239, 68, 68), outline=(254, 240, 138), width=2)
+        d.text((cx + 9, cy + 7), "HOME", font=f_small, fill=(252, 165, 165))
+
+        # Aircraft by compass direction + distance
+        ang = math.radians(_COMPASS_ANGLES.get(str(fl.get("compass") or "N").upper(), 0.0))
+        ax = max(16, min(W - 16, cx + math.sin(ang) * dist * px_per_km))
+        ay = max(46, min(H - 40, cy - math.cos(ang) * dist * px_per_km))
+        d.line((cx, cy, ax, ay), fill=(245, 158, 11), width=2)
+        d.ellipse((ax - 8, ay - 8, ax + 8, ay + 8), fill=(56, 189, 248), outline=(255, 255, 255), width=2)
+
+        # Footer info
+        code = fl.get("iata") or fl.get("callsign") or "Aircraft"
+        d.text(
+            (14, H - 52),
+            f"{code}  \u2022  {dist:.1f} km {fl.get('compass', '')}  \u2022  {int(fl.get('alt_ft') or 0):,} ft",
+            font=f_med, fill=(248, 250, 252),
+        )
+        d.text(
+            (14, H - 30),
+            f"{fl.get('aircraft', 'Aircraft')}  \u2022  Speed {fl.get('speed_kmh', '--')} km/h",
+            font=f_small, fill=(148, 163, 184),
+        )
+
+        buf = _BIO()
+        img.save(buf, "JPEG", quality=85)
+        return buf.getvalue()
+    except Exception as e:
+        print(f"[flight card error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
 def flight_alert_worker(cfg, token, chat_id):
     seen = {}
     today_key = datetime.datetime.now().strftime("%Y-%m-%d")
@@ -2860,7 +2936,17 @@ def flight_alert_worker(cfg, token, chat_id):
                 if not hx or (now - seen.get(hx, 0)) < 1500:
                     continue
                 seen[hx] = now
-                send_message(token, chat_id, format_flight_card(fl, loc))
+                card = format_flight_card(fl, loc)
+                img = render_flight_location_card(fl, loc)
+                sent = False
+                if img:
+                    try:
+                        send_photo(token, chat_id, img, caption=card[:1024])
+                        sent = True
+                    except Exception as pe:
+                        print(f"[flight photo error] {pe}", file=sys.stderr, flush=True)
+                if not sent:
+                    send_message(token, chat_id, card)
         except Exception as e:
             _log_throttled("flight_alert", f"[flight alert error] {e}", min_interval=180)
         time.sleep(20)

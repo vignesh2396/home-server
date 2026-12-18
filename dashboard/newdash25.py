@@ -6007,6 +6007,22 @@ class DashboardApp:
             c.tag_lower(tr, tog_id)
             self._flight_toggle_box = box
 
+        # On-screen radar zoom controls (same as the [+/-] keys and /radar in Telegram)
+        zoom_in_id = c.create_text(
+            mw - 360, 16, text="[+] Zoom In", fill="#7DD3FC",
+            font=("DejaVu Sans", 8, "bold"), anchor="e",
+        )
+        zoom_out_id = c.create_text(
+            mw - 270, 16, text="[-] Zoom Out", fill="#94A3B8",
+            font=("DejaVu Sans", 8, "bold"), anchor="e",
+        )
+        c.create_text(
+            mw - 175, 16, text=f"RANGE {current_radius_km():g} km", fill="#F59E0B",
+            font=("DejaVu Sans", 8, "bold"), anchor="e",
+        )
+        c.tag_bind(zoom_in_id, "<Button-1>", lambda e: self.step_flight_radius(1))
+        c.tag_bind(zoom_out_id, "<Button-1>", lambda e: self.step_flight_radius(-1))
+
     def update_system_page_ui(self):
         with STATE.lock:
             s = dict(STATE.system)
