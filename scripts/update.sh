@@ -23,6 +23,11 @@ if [ "$MODE" = "--rollback" ]; then
         chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py"
         echo "  -> Restored ${TARGET_HOME}/newdash25.py"
     fi
+    if [ -f "${TARGET_HOME}/vickyhome_media.py.bak" ]; then
+        cp -p "${TARGET_HOME}/vickyhome_media.py.bak" "${TARGET_HOME}/vickyhome_media.py"
+        chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/vickyhome_media.py"
+        echo "  -> Restored ${TARGET_HOME}/vickyhome_media.py"
+    fi
     for bin in \
         vickyhome-telegram-bot.py \
         vickyhome-auth-alert.py \
@@ -69,14 +74,16 @@ done
 echo "[3/5] Backing up configs & existing binaries..."
 bash "${REPO_DIR}/scripts/backup_configs.sh" "${TARGET_USER}" || true
 [ -f "${TARGET_HOME}/newdash25.py" ] && cp -p "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/newdash25.py.bak"
+[ -f "${TARGET_HOME}/vickyhome_media.py" ] && cp -p "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py.bak"
 for bin in vickyhome-telegram-bot.py vickyhome-auth-alert.py vickyhome-ai-healer.py health_watchdog.sh backup_configs.sh; do
     [ -f "/usr/local/bin/${bin}" ] && cp -p "/usr/local/bin/${bin}" "/usr/local/bin/${bin}.bak"
 done
 
 echo "[4/5] Deploying updated scripts (user configs & secrets untouched)..."
 install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
+install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
 install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
-chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/start_dashboard.sh"
+chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/start_dashboard.sh"
 
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py

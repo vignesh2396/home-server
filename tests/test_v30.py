@@ -78,9 +78,11 @@ class TestSyntaxAndBMP(unittest.TestCase):
     def test_python_files_compile(self):
         targets = [
             REPO_ROOT / "dashboard" / "newdash25.py",
+            REPO_ROOT / "dashboard" / "vickyhome_media.py",
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-auth-alert.py",
+            REPO_ROOT / "windows-launcher" / "vickyhome_launcher.py",
         ]
         for path in targets:
             py_compile.compile(str(path), doraise=True)
@@ -355,6 +357,9 @@ class TestFullStackV19(unittest.TestCase):
         self.assertTrue(self.dash.NASA_PHOTO_TOPICS)
         # Unknown sources are rejected without touching the network
         self.assertFalse(self.dash.fetch_online_photo("no-such-source", 1024, 462))
+        # Phase-1 modularization: media/RSS helpers live in vickyhome_media.py
+        self.assertEqual(self.dash.fetch_online_photo.__module__, "vickyhome_media")
+        self.assertEqual(self.dash.parse_news_feed.__module__, "vickyhome_media")
 
     def test_news_ticker_parsing_with_fixture(self):
         now_rfc = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")

@@ -437,6 +437,7 @@ homeserver_2026/
 ├── requirements.txt                  # Python dependencies
 ├── dashboard/
 │   ├── newdash25.py                  # 6-slide wall dashboard + :8765 Phone Remote/API
+│   ├── vickyhome_media.py            # Shared gallery sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) + RSS ticker parser
 │   ├── start_dashboard.sh            # Single-instance launcher with crash guard
 │   ├── dashboard.desktop.example     # X11 autostart entry
 │   └── dashboard_config.example.json # Dashboard config template

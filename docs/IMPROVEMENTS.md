@@ -115,8 +115,12 @@ The only dirty entry is the untracked `features.txt` (user notes, intentionally 
 Done so far from this table: **#2 installer profiles** - `install.sh --profile full` re-offers FileBrowser,
 Copyparty, Samba, Cockpit, USB auto-mount, Projector Cinema and the Server Photos slide (UFW ports
 included). The Telegram bot UI intentionally stays lean in both profiles.
-Not yet done (deliberately deferred): **#1 modularization** - a 5.9k-line refactor should be its own
-carefully-verified step, not bundled with feature work.
+**#1 modularization - phase 1 done**: `dashboard/vickyhome_media.py` now owns the gallery photo
+sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) and the RSS ticker parser; the dashboard injects its
+runtime deps once via `vickyhome_media.configure(cache_dir, session, logger, sanitizer)` and imports
+the public names. `install.sh`/`update.sh` deploy the module next to `newdash25.py` (incl. rollback).
+Remaining phases (deliberately deferred): split themes/slides/http-server and the bot similarly -
+each as its own verified step.
 
 ## G. Edge cases & error handling to anticipate
 

@@ -33,7 +33,6 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance, ImageFilter
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
-import feedparser
 
 # Prefer IPv4 for outbound HTTPS because tailscale0 advertises an IPv6 address while ISP IPv6 is unreachable.
 _ORIG_GETADDRINFO = socket.getaddrinfo
@@ -530,6 +529,26 @@ try:
     RESAMPLE_MODE = Image.Resampling.LANCZOS
 except AttributeError:
     RESAMPLE_MODE = Image.ANTIALIAS
+
+# Shared media/RSS helpers live in vickyhome_media.py next to this file.
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+import vickyhome_media  # noqa: E402
+
+vickyhome_media.configure(
+    cache_dir=IMG_CACHE_DIR,
+    session=HTTP_SESSION,
+    logger=log_net_error,
+    sanitizer=safe_tcl,
+)
+from vickyhome_media import (  # noqa: E402
+    NASA_PHOTO_TOPICS,
+    PHOTO_BING_MARKETS,
+    PHOTO_SOURCE_CYCLE,
+    fetch_online_photo,
+    parse_news_feed,
+)
 
 ICON_URLS = {
     "clear_day": "https://openweathermap.org/img/wn/01d@4x.png",
@@ -1270,40 +1289,6 @@ def weather_worker():
             fail_backoff = min(fail_backoff * 2, 300)
 
         time.sleep(sleep_sec)
-
-def parse_news_feed(source_name, rss_bytes, max_per_feed=5, hide_words=(), high_words=(), seen_titles=None):
-    """Parse one RSS feed into ticker items. Pure (no network) so it can be unit tested."""
-    items = []
-    seen_titles = seen_titles if seen_titles is not None else set()
-    feed = feedparser.parse(rss_bytes)
-    count = 0
-    for entry in feed.entries:
-        if count >= max_per_feed:
-            break
-        raw_title = safe_tcl(entry.title.strip())
-        clean_title = " ".join(raw_title.split())
-        title_lower = clean_title.lower()
-        if any(hw in title_lower for hw in hide_words):
-            continue
-        sim_key = clean_title.lower()[:40]
-        if sim_key in seen_titles:
-            continue
-        seen_titles.add(sim_key)
-        is_new = False
-        if hasattr(entry, "published_parsed") and entry.published_parsed:
-            # published_parsed is UTC - convert as UTC (time.mktime would assume local time)
-            entry_ts = datetime.datetime(*entry.published_parsed[:6], tzinfo=datetime.timezone.utc).timestamp()
-            if time.time() - entry_ts < 1800:
-                is_new = True
-        items.append({
-            "source": source_name,
-            "title": clean_title,
-            "is_new": is_new,
-            "highlight": any(hw in title_lower for hw in high_words),
-        })
-        count += 1
-    return items
-
 
 def news_worker():
     cached = load_cache("news")
@@ -2663,147 +2648,6 @@ def _compose_server_photo(path, w, h):
     canvas.paste(border_img, (max(0, ox - 2), max(0, oy - 2)))
     canvas.paste(fg, (ox, oy))
     return canvas, src.size
-
-PHOTO_HEADERS = {"User-Agent": "Mozilla/5.0"}
-# Bing serves a different daily wallpaper per market - rotate through all of them.
-PHOTO_BING_MARKETS = ["en-IN", "en-US", "ja-JP", "en-GB", "de-DE", "fr-FR", "es-ES", "pt-BR", "zh-CN", "en-AU"]
-# Gallery source rotation on the Main slide (wallpaper, art, encyclopedic, space, random).
-PHOTO_SOURCE_CYCLE = ["bing", "wallhaven", "wikimedia", "nasa", "picsum"]
-NASA_PHOTO_TOPICS = ["nebula", "galaxy", "astronaut", "earth from space", "mars", "saturn", "aurora", "satellite"]
-_PHOTO_BING_STATE = {"market_idx": 0, "seen": set()}
-
-
-def _save_fit_jpeg(raw_bytes, dst_path, img_width, img_height):
-    img = Image.open(BytesIO(raw_bytes))
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    img = ImageOps.fit(img, (img_width, img_height), method=RESAMPLE_MODE)
-    tmp_p = dst_path + ".tmp"
-    img.save(tmp_p, "JPEG", quality=84, optimize=True)
-    os.replace(tmp_p, dst_path)
-
-
-def _save_photo_bytes(raw_bytes, prefix, img_width, img_height):
-    dst = os.path.join(IMG_CACHE_DIR, f"{prefix}_{int(time.time())}_{random.randint(100, 999)}.jpg")
-    _save_fit_jpeg(raw_bytes, dst, img_width, img_height)
-    return True
-
-
-def fetch_bing_photo(img_width, img_height):
-    """Bing daily wallpaper, rotating through all configured markets."""
-    mkt = PHOTO_BING_MARKETS[_PHOTO_BING_STATE["market_idx"] % len(PHOTO_BING_MARKETS)]
-    _PHOTO_BING_STATE["market_idx"] += 1
-    bing_api = f"https://www.bing.com/HPImageArchive.aspx?format=js&idx=0&n=8&mkt={mkt}"
-    rb = HTTP_SESSION.get(bing_api, timeout=(5, 10), headers=PHOTO_HEADERS)
-    if rb.status_code != 200:
-        return False
-    existing = {os.path.basename(f) for f in glob.glob(f"{IMG_CACHE_DIR}/*.jpg")}
-    for item in rb.json().get("images", []):
-        urlbase = item.get("urlbase", "")
-        sd = item.get("startdate", str(int(time.time())))
-        h_tag = str(abs(hash(urlbase)) % 100000)
-        fname = f"bing_{sd}_{h_tag}.jpg"
-        if fname in existing or fname in _PHOTO_BING_STATE["seen"]:
-            continue
-        ri = HTTP_SESSION.get("https://www.bing.com" + item["url"], timeout=(6, 12), headers=PHOTO_HEADERS)
-        if ri.status_code == 200 and len(ri.content) > 4096:
-            _save_fit_jpeg(ri.content, os.path.join(IMG_CACHE_DIR, fname), img_width, img_height)
-            _PHOTO_BING_STATE["seen"].add(fname)
-            if len(_PHOTO_BING_STATE["seen"]) > 120:
-                _PHOTO_BING_STATE["seen"].clear()
-            return True
-    return False
-
-
-def fetch_wallhaven_photo(img_width, img_height):
-    """Random SFW wallpaper from Wallhaven (no API key needed for general search)."""
-    r = HTTP_SESSION.get(
-        "https://wallhaven.cc/api/v1/search?sorting=random&purity=100&categories=100&ratios=16x9",
-        timeout=(5, 12), headers=PHOTO_HEADERS,
-    )
-    if r.status_code != 200:
-        return False
-    data = r.json().get("data") or []
-    if not data:
-        return False
-    ri = HTTP_SESSION.get(data[0]["path"], timeout=(6, 15), headers=PHOTO_HEADERS)
-    if ri.status_code == 200 and len(ri.content) > 4096:
-        return _save_photo_bytes(ri.content, "wallhaven", img_width, img_height)
-    return False
-
-
-def fetch_wikimedia_photo(img_width, img_height):
-    """Wikimedia 'picture of the day' (featured feed REST API, no key)."""
-    day = time.strftime("%Y/%m/%d")
-    r = HTTP_SESSION.get(
-        f"https://api.wikimedia.org/feed/v1/wikipedia/en/featured/{day}",
-        timeout=(5, 10), headers=PHOTO_HEADERS,
-    )
-    if r.status_code != 200:
-        return False
-    img = r.json().get("image") or {}
-    src = (img.get("thumbnail") or {}).get("source") or (img.get("image") or {}).get("source")
-    if not src:
-        return False
-    ri = HTTP_SESSION.get(src, timeout=(6, 15), headers=PHOTO_HEADERS)
-    if ri.status_code == 200 and len(ri.content) > 4096:
-        return _save_photo_bytes(ri.content, "wiki", img_width, img_height)
-    return False
-
-
-def fetch_nasa_photo(img_width, img_height):
-    """NASA image library (no API key): random space topic."""
-    q = urllib.parse.quote(random.choice(NASA_PHOTO_TOPICS))
-    r = HTTP_SESSION.get(
-        f"https://images-api.nasa.gov/search?q={q}&media_type=image&page_size=10",
-        timeout=(5, 10), headers=PHOTO_HEADERS,
-    )
-    if r.status_code != 200:
-        return False
-    items = (r.json().get("collection") or {}).get("items") or []
-    random.shuffle(items)
-    for it in items[:5]:
-        links = it.get("links") or []
-        href = links[0].get("href") if links else ""
-        if not href:
-            continue
-        ri = HTTP_SESSION.get(href, timeout=(6, 15), headers=PHOTO_HEADERS)
-        if ri.status_code == 200 and len(ri.content) > 4096:
-            return _save_photo_bytes(ri.content, "nasa", img_width, img_height)
-    return False
-
-
-def fetch_picsum_photo(img_width, img_height):
-    rand_id = random.randint(1000, 9999999)
-    r = HTTP_SESSION.get(
-        f"https://picsum.photos/{img_width}/{img_height}?random={rand_id}",
-        timeout=(5, 12), headers=PHOTO_HEADERS, allow_redirects=True,
-    )
-    if r.status_code == 200 and len(r.content) > 4096:
-        dst = os.path.join(IMG_CACHE_DIR, f"fresh_{int(time.time())}_{rand_id}.jpg")
-        _save_fit_jpeg(r.content, dst, img_width, img_height)
-        return True
-    return False
-
-
-def fetch_online_photo(source, img_width, img_height):
-    """Download one fresh gallery photo from the given source. Returns True on success."""
-    fetchers = {
-        "bing": fetch_bing_photo,
-        "wallhaven": fetch_wallhaven_photo,
-        "wikimedia": fetch_wikimedia_photo,
-        "nasa": fetch_nasa_photo,
-        "picsum": fetch_picsum_photo,
-    }
-    fn = fetchers.get(source)
-    if fn is None:
-        return False
-    try:
-        return fn(img_width, img_height)
-    except Exception as fe:
-        log_net_error(f"photo_{source}", f"{source} photo fetch error: {fe}")
-        return False
-
 
 def photo_manager_worker(img_width, img_height):
     backoff = 15
