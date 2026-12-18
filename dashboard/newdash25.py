@@ -34,6 +34,13 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance, ImageFilter
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+import vickyhome_theme  # noqa: E402
+import vickyhome_util  # noqa: E402
+from vickyhome_theme import CELEBRATION_THEMES, THEMES  # noqa: E402
+from vickyhome_util import _countdown_label, _format_rate, get_moon_phase, safe_tcl  # noqa: E402
 
 # Prefer IPv4 for outbound HTTPS because tailscale0 advertises an IPv6 address while ISP IPv6 is unreachable.
 _ORIG_GETADDRINFO = socket.getaddrinfo
@@ -76,11 +83,6 @@ def log_net_error(key, msg, min_interval=180):
     log_msg(f"{msg}{suffix}")
 
 # BMP text sanitizer for 32-bit Debian Tcl/Tk compatibility
-def safe_tcl(text):
-    if not isinstance(text, str):
-        text = str(text)
-    return "".join(c for c in text if ord(c) <= 0xFFFF)
-
 # ================= PATHS & LOGGING =================
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, "dashboard_config.json")
@@ -501,14 +503,6 @@ def save_raw_events(events_list):
             return False
 
 
-def _countdown_label(days_left):
-    if days_left == 0:
-        return "TODAY"
-    if days_left == 1:
-        return "Tomorrow"
-    return f"in {days_left}d"
-
-
 def parse_upcoming_events(raw_events, today=None):
     if today is None:
         today = datetime.date.today()
@@ -632,9 +626,6 @@ except AttributeError:
     RESAMPLE_MODE = Image.ANTIALIAS
 
 # Shared media/RSS helpers live in vickyhome_media.py next to this file.
-_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
-if _HERE_DIR not in sys.path:
-    sys.path.insert(0, _HERE_DIR)
 import vickyhome_media  # noqa: E402
 
 vickyhome_media.configure(
@@ -662,173 +653,7 @@ ICON_URLS = {
 }
 
 # ================= THEMES =================
-THEMES = {
-    "day": {
-        "bg": "#0B1120",
-        "card_bg": "#151F32",
-        "card_border": "#22324F",
-        "fg": "#F8FAFC",
-        "fg_sub": "#94A3B8",
-        "accent": "#38BDF8",
-        "news_bg": "#070C16",
-        "alert_bg": "#DC2626"
-    },
-    "evening": {
-        "bg": "#121118",
-        "card_bg": "#1E1C27",
-        "card_border": "#312E40",
-        "fg": "#FAF5FF",
-        "fg_sub": "#A1A1AA",
-        "accent": "#F59E0B",
-        "news_bg": "#0B0A0F",
-        "alert_bg": "#DC2626"
-    },
-    "night": {
-        "bg": "#000000",
-        "card_bg": "#0A0A0A",
-        "card_border": "#1A1A1A",
-        "fg": "#E4E4E7",
-        "fg_sub": "#71717A",
-        "accent": "#D97706",
-        "news_bg": "#000000",
-        "alert_bg": "#991B1B"
-    },
-    "oled": {
-        "bg": "#000000",
-        "card_bg": "#05070B",
-        "card_border": "#142033",
-        "fg": "#F1F5F9",
-        "fg_sub": "#64748B",
-        "accent": "#38BDF8",
-        "news_bg": "#000000",
-        "alert_bg": "#7F1D1D"
-    }
-}
-
 # ================= EVENT & FESTIVAL CELEBRATION ENGINE (v3.0) =================
-CELEBRATION_THEMES = {
-    "newyear": {
-        "label": "New Year Fireworks",
-        "effect": "fireworks",
-        "bg": "#050816",
-        "card_bg": "#0E1530",
-        "card_border": "#FACC15",
-        "fg": "#FFFBEB",
-        "fg_sub": "#CBD5E1",
-        "accent": "#FACC15",
-        "news_bg": "#040610",
-        "alert_bg": "#B45309",
-        "banner_bg": "#1E1B4B",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#38BDF8", "#F472B6", "#34D399", "#FB923C", "#E879F9"],
-    },
-    "christmas": {
-        "label": "Christmas Snow",
-        "effect": "snow",
-        "bg": "#07140E",
-        "card_bg": "#10231B",
-        "card_border": "#DC2626",
-        "fg": "#F8FAFC",
-        "fg_sub": "#A7F3D0",
-        "accent": "#EF4444",
-        "news_bg": "#050E0A",
-        "alert_bg": "#991B1B",
-        "banner_bg": "#7F1D1D",
-        "banner_fg": "#FEF08A",
-        "colors": ["#FFFFFF", "#E0F2FE", "#BAE6FD", "#FDE047"],
-    },
-    "diwali": {
-        "label": "Diwali Fireworks",
-        "effect": "diya_fireworks",
-        "bg": "#14070D",
-        "card_bg": "#240F19",
-        "card_border": "#F59E0B",
-        "fg": "#FFFBEB",
-        "fg_sub": "#FDE68A",
-        "accent": "#F59E0B",
-        "news_bg": "#0C0408",
-        "alert_bg": "#B45309",
-        "banner_bg": "#451A03",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#FB923C", "#F59E0B", "#F43F5E", "#FEF08A"],
-    },
-    "pongal": {
-        "label": "Pongal Harvest",
-        "effect": "confetti",
-        "bg": "#0B160C",
-        "card_bg": "#152617",
-        "card_border": "#F59E0B",
-        "fg": "#FEFCE8",
-        "fg_sub": "#BBF7D0",
-        "accent": "#FBBF24",
-        "news_bg": "#070F08",
-        "alert_bg": "#B45309",
-        "banner_bg": "#14532D",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#34D399", "#FB923C", "#FEF08A", "#4ADE80"],
-    },
-    "tricolor": {
-        "label": "National Tricolor",
-        "effect": "tricolor",
-        "bg": "#07101F",
-        "card_bg": "#101E36",
-        "card_border": "#FB923C",
-        "fg": "#F8FAFC",
-        "fg_sub": "#CBD5E1",
-        "accent": "#FB923C",
-        "news_bg": "#050A14",
-        "alert_bg": "#C2410C",
-        "banner_bg": "#172554",
-        "banner_fg": "#FFFFFF",
-        "colors": ["#FF9933", "#FFFFFF", "#138808", "#38BDF8"],
-    },
-    "eid": {
-        "label": "Eid Starlight",
-        "effect": "stars",
-        "bg": "#051412",
-        "card_bg": "#0C2622",
-        "card_border": "#FBBF24",
-        "fg": "#F0FDFA",
-        "fg_sub": "#99F6E4",
-        "accent": "#FBBF24",
-        "news_bg": "#030D0B",
-        "alert_bg": "#0F766E",
-        "banner_bg": "#064E3B",
-        "banner_fg": "#FDE047",
-        "colors": ["#FDE047", "#5EEAD4", "#FFFFFF", "#FBBF24"],
-    },
-    "birthday": {
-        "label": "Birthday Confetti",
-        "effect": "confetti",
-        "bg": "#130A1C",
-        "card_bg": "#211230",
-        "card_border": "#F472B6",
-        "fg": "#FDF4FF",
-        "fg_sub": "#F5D0FE",
-        "accent": "#F472B6",
-        "news_bg": "#0B0611",
-        "alert_bg": "#BE185D",
-        "banner_bg": "#701A75",
-        "banner_fg": "#FEF08A",
-        "colors": ["#F472B6", "#FACC15", "#38BDF8", "#A78BFA", "#34D399"],
-    },
-    "festival": {
-        "label": "Festival Celebration",
-        "effect": "diya_fireworks",
-        "bg": "#140C08",
-        "card_bg": "#24160F",
-        "card_border": "#F59E0B",
-        "fg": "#FFFBEB",
-        "fg_sub": "#FDE68A",
-        "accent": "#F59E0B",
-        "news_bg": "#0C0704",
-        "alert_bg": "#B45309",
-        "banner_bg": "#451A03",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#FB923C", "#F472B6", "#38BDF8"],
-    },
-}
-
 VALID_CELEBRATION_MODES = ("auto", "off") + tuple(CELEBRATION_THEMES.keys())
 
 
@@ -1242,25 +1067,6 @@ def refresh_events_state():
     return merged
 
 # Moon phase calculation using BMP characters only
-def get_moon_phase(dt=None):
-    if dt is None:
-        dt = datetime.datetime.now()
-    diff = dt - datetime.datetime(2000, 1, 6, 18, 14)
-    days = diff.total_seconds() / 86400.0
-    phase_days = days % 29.53058867
-    index = int((phase_days / 29.53058867) * 8 + 0.5) % 8
-    phases = [
-        ("New Moon", "O"),
-        ("Waxing Crescent", ")"),
-        ("First Quarter", "(|"),
-        ("Waxing Gibbous", "(O"),
-        ("Full Moon", "(*)"),
-        ("Waning Gibbous", "O)"),
-        ("Last Quarter", "|)"),
-        ("Waning Crescent", "(")
-    ]
-    return phases[index]
-
 # ================= OFFLINE CACHE HELPERS =================
 def save_cache(name, data):
     try:
@@ -1797,14 +1603,6 @@ def _read_net_bytes():
     except Exception:
         pass
     return rx_tot, tx_tot
-
-def _format_rate(kbs):
-    val = max(0.0, float(kbs or 0.0))
-    if val >= 1024.0:
-        return f"{val / 1024.0:.1f} MB/s"
-    if val >= 100.0:
-        return f"{int(round(val))} KB/s"
-    return f"{val:.1f} KB/s"
 
 def _get_lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

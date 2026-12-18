@@ -442,6 +442,8 @@ homeserver_2026/
 ├── dashboard/
 │   ├── newdash25.py                  # 5-slide wall dashboard + :8765 Phone Remote/API
 │   ├── vickyhome_media.py            # Shared gallery sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) + RSS ticker parser
+│   ├── vickyhome_theme.py            # Theme palettes (day/evening/night/OLED + celebration themes)
+│   ├── vickyhome_util.py             # Pure helpers (BMP sanitizer, moon phase, rate formatting, countdowns)
 │   ├── start_dashboard.sh            # Single-instance launcher with crash guard
 │   ├── dashboard.desktop.example     # X11 autostart entry
 │   └── dashboard_config.example.json # Dashboard config template

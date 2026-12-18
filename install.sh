@@ -120,6 +120,8 @@ fi
 if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 Autostart?"; then
     install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_theme.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py"
     install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
     if [ ! -f "${TARGET_HOME}/dashboard_config.json" ]; then
         cp "${REPO_DIR}/dashboard/dashboard_config.example.json" "${TARGET_HOME}/dashboard_config.json"
@@ -130,6 +132,8 @@ if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 
         chown -R "${TARGET_USER}:${TARGET_USER}" \
             "${TARGET_HOME}/newdash25.py" \
             "${TARGET_HOME}/vickyhome_media.py" \
+            "${TARGET_HOME}/vickyhome_theme.py" \
+            "${TARGET_HOME}/vickyhome_util.py" \
             "${TARGET_HOME}/start_dashboard.sh" \
             "${TARGET_HOME}/dashboard_config.json" \
             "${TARGET_HOME}/.config/autostart"

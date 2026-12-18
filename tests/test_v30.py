@@ -79,6 +79,8 @@ class TestSyntaxAndBMP(unittest.TestCase):
         targets = [
             REPO_ROOT / "dashboard" / "newdash25.py",
             REPO_ROOT / "dashboard" / "vickyhome_media.py",
+            REPO_ROOT / "dashboard" / "vickyhome_theme.py",
+            REPO_ROOT / "dashboard" / "vickyhome_util.py",
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-auth-alert.py",
@@ -362,6 +364,12 @@ class TestFullStackV19(unittest.TestCase):
         # Phase-1 modularization: media/RSS helpers live in vickyhome_media.py
         self.assertEqual(self.dash.fetch_online_photo.__module__, "vickyhome_media")
         self.assertEqual(self.dash.parse_news_feed.__module__, "vickyhome_media")
+        # Phase-2 modularization: themes and pure helpers live in their own modules
+        self.assertEqual(self.dash.THEMES, self.dash.vickyhome_theme.THEMES)
+        self.assertIn("newyear", self.dash.CELEBRATION_THEMES)
+        self.assertEqual(self.dash.safe_tcl.__module__, "vickyhome_util")
+        self.assertEqual(self.dash.get_moon_phase.__module__, "vickyhome_util")
+        self.assertEqual(self.dash._format_rate.__module__, "vickyhome_util")
 
     def test_festival_calendar_merge(self):
         today = datetime.date(2026, 12, 20)

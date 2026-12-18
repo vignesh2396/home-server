@@ -168,9 +168,11 @@ In the user's chosen order:
    `--send-trending`: top repos from the GitHub Trending weekly RSS, with the GitHub search API
    (most-starred repos created in the last 7 days) as fallback. `/trending` sends it on demand.
    Tests cover the HTML-summary stripping, dedupe, formatting and the API fallback.
-3. [ ] **Modularization phase 2** - split themes / slides / HTTP server out of `newdash25.py`
-   (phase 1 extracted `vickyhome_media.py`). Each split is its own verified step with the full
-   suite green before and after.
+3. [x] **Modularization phase 2** - `vickyhome_theme.py` (day/evening/night/OLED + celebration
+   palettes) and `vickyhome_util.py` (BMP sanitizer, moon phase, rate formatting, countdown helper)
+   extracted from `newdash25.py`; installer/updater deploy all modules with rollback. Slides and
+   the HTTP server stay in the dashboard for now: moving them needs dependency injection (they
+   touch CONFIG/STATE and ~15 module functions) - planned as phase 3.
 4. [x] **Metrics endpoint** - `/api/metrics` serves Prometheus text (CPU, temp, cores, RAM,
    disk, network, services up/down, health). `/api/metrics/history?hours=N` returns bounded
    CPU/RAM/disk/temp samples persisted every `metrics.sample_seconds` (default 300 s) with
