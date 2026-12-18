@@ -212,7 +212,7 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 
 ### Phone Remote
 
-Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (slides, play/pause, themes, celebration, brightness, timer...), **Events**, **Alerts**, **Settings**.
+Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (live wall preview thumbnail, slides, play/pause, themes, celebration, brightness, timer...), **Events**, **Alerts**, **Settings**.
 
 ### Telegram commands (send `/help` for the live list)
 

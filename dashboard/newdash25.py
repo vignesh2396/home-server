@@ -3042,6 +3042,49 @@ def photo_manager_worker(img_width, img_height):
         time.sleep(sleep_sec)
 
 # ================= PHONE CONTROL HTTP SERVER =================
+# Live wall preview for the Phone Remote: capture the dashboard's own X display.
+_WALL_PREVIEW_LOCK = threading.Lock()
+_WALL_PREVIEW = {"ts": 0.0, "data": b"", "ctype": "image/jpeg"}
+
+
+def _capture_wall_png():
+    """Capture the current X display (the wall) as PNG bytes via ImageMagick `import`."""
+    try:
+        res = subprocess.run(
+            ["import", "-window", "root", "png:-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8,
+        )
+    except FileNotFoundError:
+        return None, "ImageMagick 'import' not installed"
+    except Exception as e:
+        return None, str(e)
+    if res.returncode != 0 or not res.stdout:
+        lines = (res.stderr or b"").decode("utf-8", "ignore").strip().splitlines()
+        return None, (lines[-1] if lines else "capture failed")
+    return res.stdout, None
+
+
+def get_wall_preview(max_age=3.0):
+    """Return (image_bytes, content_type, error). Cached for max_age seconds."""
+    with _WALL_PREVIEW_LOCK:
+        if _WALL_PREVIEW["data"] and (time.time() - _WALL_PREVIEW["ts"]) < max_age:
+            return _WALL_PREVIEW["data"], _WALL_PREVIEW["ctype"], None
+    png, err = _capture_wall_png()
+    if png is None:
+        return None, None, err
+    try:
+        img = Image.open(BytesIO(png)).convert("RGB")
+        img.thumbnail((512, 512))
+        buf = BytesIO()
+        img.save(buf, "JPEG", quality=70)
+        data, ctype = buf.getvalue(), "image/jpeg"
+    except Exception:
+        data, ctype = png, "image/png"
+    with _WALL_PREVIEW_LOCK:
+        _WALL_PREVIEW.update(ts=time.time(), data=data, ctype=ctype)
+    return data, ctype, None
+
+
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -3146,6 +3189,19 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
+            return
+
+        if parsed.path == "/api/preview":
+            data, ctype, err = get_wall_preview()
+            if data is None:
+                self._send_json({"error": f"Wall preview unavailable ({err})"}, status=503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if parsed.path == "/manifest.json":
@@ -3398,6 +3454,11 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <div class="stat-box"><div class="stat-k">Uptime</div><div class="stat-v" id="stUp">--</div><div class="stat-s" id="stUsb">--</div></div>
       </div>
       <div class="svc-row" id="svcRow"></div>
+    </div>
+
+    <div class="card">
+      <h2>Live Wall Preview <span id="pvLbl" style="color:#64748B;font-size:0.72rem;">auto 5s</span></h2>
+      <img id="pvImg" alt="wall preview" style="width:100%;border-radius:10px;border:1px solid #1E293B;background:#050912;min-height:120px;" />
     </div>
 
     <div class="card">
@@ -3754,6 +3815,20 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
   }}
   refreshStatus();
   setInterval(refreshStatus, 5000);
+
+// Live wall preview - refresh the thumbnail of the current wall slide every 5s
+function refreshPreview() {{
+  const img = document.getElementById('pvImg');
+  img.src = '/api/preview?token=' + encodeURIComponent(token) + '&t=' + Date.now();
+}}
+document.getElementById('pvImg').onerror = function() {{
+  document.getElementById('pvLbl').textContent = 'unavailable';
+}};
+document.getElementById('pvImg').onload = function() {{
+  document.getElementById('pvLbl').textContent = 'auto 5s';
+}};
+setInterval(refreshPreview, 5000);
+refreshPreview();
 </script>
 </body>
 </html>

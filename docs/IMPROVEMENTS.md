@@ -158,10 +158,12 @@ each as its own verified step.
 
 In the user's chosen order:
 
-1. [ ] **PWA live preview** - show a thumbnail of the current wall slide in the Phone Remote.
-   Plan: dashboard serves `/api/preview` (PNG captured from its own X display via ImageMagick
-   `import`), remote shows an auto-refreshing `<img>` (3-5 s). Edge cases: capture tool missing,
-   headless display, cache stampede (throttle to one capture per few seconds), token auth.
+1. [x] **PWA live preview** - show a thumbnail of the current wall slide in the Phone Remote.
+   Implemented: dashboard serves `/api/preview` (JPEG thumbnail of its own X display captured via
+   ImageMagick `import`, throttled to one capture per 3 s, token-protected), remote shows an
+   auto-refreshing `<img>` every 5 s with an "unavailable" fallback. `imagemagick` added to the
+   installer packages. Verified in WSL against the live Xvfb dashboard; tests cover auth,
+   success/503 paths and the throttle.
 2. [ ] **Weekly GitHub Trending digest** - one Sunday message with the week's top repositories,
    reusing the tech-news timer/feeds (`vickyhome-technews.json`, GitHub Trending RSS) with a
    weekly schedule and 7-day dedup window.

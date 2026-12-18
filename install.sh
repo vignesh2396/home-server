@@ -97,7 +97,7 @@ apt-get install -y --no-install-recommends \
     python3 python3-tk python3-pil python3-pil.imagetk \
     python3-requests python3-feedparser python3-psutil \
     python3-opencv python3-numpy \
-    ffmpeg fswebcam v4l-utils x11-xserver-utils \
+    ffmpeg fswebcam v4l-utils x11-xserver-utils imagemagick \
     fonts-lohit-taml \
     ufw
 

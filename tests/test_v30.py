@@ -423,6 +423,49 @@ class TestFullStackV19(unittest.TestCase):
         self.assertTrue(any(any(0x0B80 <= ord(ch) <= 0x0BFF for ch in q["text"]) for q in kurals))
         self.assertTrue(all("\n" in q["text"] for q in kurals))
 
+    def test_wall_preview_endpoint(self):
+        # Unauthorized without a valid token
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._req("/api/preview", token="WRONG")
+        self.assertEqual(ctx.exception.code, 401)
+        ctx.exception.close()
+
+        orig = self.dash.get_wall_preview
+        try:
+            self.dash.get_wall_preview = lambda max_age=3.0: (b"\xff\xd8fakejpeg", "image/jpeg", None)
+            code, hdrs, body = self._req("/api/preview")
+            self.assertEqual(code, 200)
+            self.assertEqual(hdrs.get("Content-Type"), "image/jpeg")
+            self.assertEqual(body, b"\xff\xd8fakejpeg")
+
+            self.dash.get_wall_preview = lambda max_age=3.0: (None, None, "import not found")
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("/api/preview")
+            self.assertEqual(ctx.exception.code, 503)
+            ctx.exception.close()
+        finally:
+            self.dash.get_wall_preview = orig
+
+        # Preview is throttled: repeated requests within max_age capture only once
+        orig_cap = self.dash._capture_wall_png
+        calls = {"n": 0}
+
+        def fake_cap():
+            calls["n"] += 1
+            return b"not-an-image", None
+
+        try:
+            self.dash._capture_wall_png = fake_cap
+            self.dash._WALL_PREVIEW.update(ts=0.0, data=b"", ctype="")
+            d1, c1, e1 = self.dash.get_wall_preview(max_age=60)
+            d2, _, _ = self.dash.get_wall_preview(max_age=60)
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(d1, d2)
+            self.assertEqual((c1, e1), ("image/png", None))
+        finally:
+            self.dash._capture_wall_png = orig_cap
+            self.dash._WALL_PREVIEW.update(ts=0.0, data=b"", ctype="")
+
     def test_flight_radius_api(self):
         try:
             _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 25})
@@ -533,6 +576,9 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("Sky Dome", html_s)
         self.assertNotIn('id="pg3"', html_s)
         self.assertNotIn('id="pg6"', html_s)
+        # Live wall preview card is present
+        self.assertIn('id="pvImg"', html_s)
+        self.assertIn("/api/preview", html_s)
 
         _, _, r_pause = self._req("/api/rotate/set", method="POST", body={"paused": True})
         self.assertIn("paused", json.loads(r_pause.decode("utf-8"))["status"].lower())
