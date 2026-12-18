@@ -155,6 +155,52 @@ each as its own verified step.
 4. **Housekeeping**: `dev/lean-profile` was merged into `main` via PR #1 (merge commit `3f997c0`);
    `origin/HEAD` still points at `main`. Keep `features.txt` local.
 
+## Review #2 (2026-12-18, after the P0-P2 and next-step batches)
+
+Since Review #1 everything listed there is done: P0/P1/P2, the four next development steps, CI
+(live and green), merge to `main` (PR #1), Tailscale connected in WSL (`vickyhome` = 100.93.204.22),
+the camera-quality batch (dynamic resolution, motion-driven segmented recording), and the trim to
+3 wall slides. 32/32 tests, ruff clean, all services/timers active.
+
+State: dashboard 6.2k lines, bot 3.9k, cinema 2.6k (archived), tests 1.3k.
+
+### J. New short-term proposals
+
+| # | Prio | Improvement | Impact | Verification |
+| :-- | :-- | :--- | :--- | :--- |
+| 1 | P0 | **Parallel feed fetching** for tech news/trending (ThreadPoolExecutor, 4 workers, per-feed timeouts kept) | a 14-feed cycle drops from minutes to ~15 s | unit test with fake slow fetcher |
+| 2 | P0 | **Weekly config backup timer** (`vickyhome-backup.timer`, Sunday) - backups now only run during updates | protection without updates | timer active + archive created |
+| 3 | P1 | **Persist camera capability probe** (cache file keyed by by-id + sysfs path) | no 6 camera opens on every arm | probe called twice -> one open |
+| 4 | P1 | **Re-encode fallback** for video parts > 45 MB instead of skipping | no lost footage | fake 50 MB part -> smaller output |
+| 5 | P1 | **Bot modularization phase 1**: extract tech news + trending into `vickyhome_news.py` | bot shrinks, testable unit | function inventory + suite |
+| 6 | P1 | **PWA push notifications** via Tailscale HTTPS (`tailscale cert`, service worker) | real alerts on the phone | manual push test |
+| 7 | P2 | **Security slide** (camera status, last events, snapshot) - fits the kept webcam scope | one-glance security | screenshot + API test |
+| 8 | P2 | **Docs**: `docs/SECRETS.md` rotation checklist; generate one table of every config key from the examples | ops clarity | review |
+| 9 | P2 | **Full-profile E2E** (`--profile full`) on a spare machine/container | proves the archived path | install log |
+
+### K. Long-term (unchanged plus new)
+
+Previously listed: multi-node/satellites, MQTT bridge, RTSP camera, local-LLM fallback, plugin
+slides, web-render mode, packaging (.deb/Ansible). New: bot modularization phase 2+, face
+recognition (only with a privacy decision - it processes people's images), and a real-hardware
+camera benchmark on the laptop to settle the 720p-vs-Atom question with data.
+
+### L. New edge cases to watch
+
+- Parallel feeds: keep the per-feed timeout and the throttled error log; cap workers at 4 on the Atom.
+- Backup timer: retention already trims to 7 archives; encrypted archives must match the same glob.
+- Probe cache: camera swapped -> key by `/dev/v4l/by-id` name, not just `/dev/videoN`.
+- Re-encode fallback: CPU spike while recording; run it after the segment closes, in the send thread.
+- Push notifications: Tailscale cert renewal; service-worker cache must not serve a stale UI.
+- Security slide: live preview cost on the Atom - reuse the 3 s preview cache.
+- Bot module extraction: `/usr/local/bin` gains files - updater must deploy them all (rollback too).
+
+### M. Recommended next priority
+
+1. **P0**: parallel feeds (#1), weekly backup timer (#2) - small, concrete wins.
+2. **P1**: probe cache (#3), bot news module (#5), PWA push (#6).
+3. **P2**: security slide (#7), docs (#8), full-profile E2E (#9) when hardware is stable.
+
 ## Next development steps (approved 2026-12-18)
 
 In the user's chosen order:
