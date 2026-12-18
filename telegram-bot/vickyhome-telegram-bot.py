@@ -1957,6 +1957,10 @@ def build_dash_keyboard():
                 {"text": "Sec OFF", "callback_data": "sec:off"},
                 {"text": "🩺 AI Health", "callback_data": "heal:check"},
             ],
+            [
+                {"text": "📷 Snap", "callback_data": "cam:snap"},
+                {"text": "🛡 Snapshot", "callback_data": "cam:snapshot"},
+            ],
         ]
     }
 
@@ -3840,6 +3844,21 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
     elif data == "heal:check":
         panel = "heal"
         toast = "AI Health checked"
+    elif data in ("cam:snap", "cam:snapshot"):
+        if data == "cam:snap":
+            jpg, cap_err = capture_snapshot(device=cfg.get("SNAP_DEVICE", ""))
+            cap_label = "vickyhome Snapshot"
+        else:
+            jpg, cap_err = SECURITY_MONITOR.capture_instant_snapshot(cfg)
+            cap_label = "vickyhome Security Snapshot"
+        if jpg:
+            try:
+                send_photo(token, owner_chat_id, jpg, caption=cap_label)
+                toast = "Photo sent"
+            except Exception as e:
+                toast = f"Send failed ({e})"[:150]
+        else:
+            toast = (cap_err or "Camera capture failed")[:150]
 
     answer_callback(token, cb_id, toast)
     if msg_id is not None:

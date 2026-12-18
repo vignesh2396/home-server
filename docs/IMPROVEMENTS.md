@@ -82,15 +82,15 @@ The only dirty entry is the untracked `features.txt` (user notes, intentionally 
 | :-- | :-- | :--- | :--- | :--- | :--- |
 | 1 | P0 | **CI workflow**: tests on ubuntu + windows, shellcheck, ruff | stops regressions | failing PR when broken | [~] workflow written + validated, push blocked until the GitHub token gets the `workflow` scope (`gh auth refresh -h github.com -s workflow`) |
 | 2 | P0 | **Config validation on load** (tgbot conf, dashboard JSON, technews JSON) - warn on unknown keys/bad types | typos become visible | unit tests with broken configs | [x] `validate_config` / `validate_conf` / technews feed checks + 3 tests |
-| 3 | P1 | **Token hardening for `:8765`**: optional header-only mode + small bad-token rate limit | brute-force resistance | HTTP test with wrong tokens | [ ] |
-| 4 | P1 | **`phone_control.bind` option** (0.0.0.0 / 127.0.0.1) | exposure control | config test + curl | [ ] |
+| 3 | P1 | **Token hardening for `:8765`**: optional header-only mode + small bad-token rate limit | brute-force resistance | HTTP test with wrong tokens | [x] `require_header_token` (API paths) + progressive delay after 5 bad tokens; owner never locked out |
+| 4 | P1 | **`phone_control.bind` option** (0.0.0.0 / 127.0.0.1) | exposure control | config test + curl | [x] `phone_control.bind` validated, used by the server |
 | 5 | P0 | **Watchdog clock-skew check** (NTP daemon active but unsynchronized) | catches wrong-time bugs | run watchdog with faked state | [x] skipped in WSL (false "no" there), `CLOCK_CHECK_FORCE=1` verified the alert |
 | 6 | P0 | **Remove the 2 bare `except:`** + lint rule | consistency | lint | [x] both replaced; ruff baseline clean |
-| 7 | P1 | **Extract magic numbers to config** (photo refresh, expiry days, radar rings, quiet hours) | tunability | config schema test | [ ] |
-| 8 | P1 | **Encrypt backup/migration archives** (age/gpg, opt-in) | protects tokens | restore roundtrip | [ ] |
-| 9 | P1 | **Dashboard token rotation helper** `scripts/rotate_dashboard_token.sh` | removes "rotate later" friction | WSL run | [ ] |
-| 10 | P1 | **Menu webcam controls**: Snap / Snapshot buttons in `/menu` | matches D2 scope | callback test with mocked camera | [ ] |
-| 11 | P1 | **More tests**: ticker fixture RSS, quiet-hours boundaries, seen-cap, more callbacks | coverage | test count grows | [ ] |
+| 7 | P1 | **Extract magic numbers to config** (photo refresh, expiry days, radar rings, quiet hours) | tunability | config schema test | [x] `photo_refresh_seconds` + `image_expiry_days` configurable (quiet hours/radar already config) |
+| 8 | P1 | **Encrypt backup/migration archives** (age/gpg, opt-in) | protects tokens | restore roundtrip | [x] `--encrypt` (gpg AES256) in both scripts; WSL roundtrips verified |
+| 9 | P1 | **Dashboard token rotation helper** `scripts/rotate_dashboard_token.sh` | removes "rotate later" friction | WSL run | [x] rotates both configs in place, preserves 0400 vickybot ownership |
+| 10 | P1 | **Menu webcam controls**: Snap / Snapshot buttons in `/menu` | matches D2 scope | callback test with mocked camera | [x] `cam:snap` / `cam:snapshot` callbacks send the photo |
+| 11 | P1 | **More tests**: ticker fixture RSS, quiet-hours boundaries, seen-cap, more callbacks | coverage | test count grows | [x] 25 tests total (fixture RSS parser, UTC NEW badge, auth modes, camera callback, seen cap/expiry) |
 
 ## F. Long-term features
 

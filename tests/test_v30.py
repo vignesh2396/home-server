@@ -115,6 +115,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "scripts" / "disk_optimize.sh",
             REPO_ROOT / "scripts" / "optimize_server.sh",
             REPO_ROOT / "scripts" / "migrate_to_new_machine.sh",
+            REPO_ROOT / "scripts" / "rotate_dashboard_token.sh",
         ]
         for p in sh_files:
             raw = p.read_bytes()
@@ -351,18 +352,66 @@ class TestFullStackV19(unittest.TestCase):
         # Unknown sources are rejected without touching the network
         self.assertFalse(self.dash.fetch_online_photo("no-such-source", 1024, 462))
 
+    def test_news_ticker_parsing_with_fixture(self):
+        now_rfc = datetime.datetime.now(datetime.timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        rss = (
+            '<rss version="2.0"><channel><title>T</title>'
+            f'<item><title>AI breakthrough announced</title><pubDate>{now_rfc}</pubDate></item>'
+            '<item><title>Celebrity gossip roundup</title></item>'
+            '<item><title>Market update today</title></item>'
+            '</channel></rss>'
+        ).encode("utf-8")
+        items = self.dash.parse_news_feed("TESTFEED", rss, max_per_feed=5, hide_words=["gossip"], high_words=["ai"])
+        self.assertEqual([i["title"] for i in items], ["AI breakthrough announced", "Market update today"])
+        self.assertEqual(items[0]["source"], "TESTFEED")
+        self.assertTrue(items[0]["is_new"])       # published minutes ago (UTC-correct)
+        self.assertTrue(items[0]["highlight"])    # contains "ai"
+        self.assertFalse(items[1]["is_new"])
+        self.assertFalse(items[1]["highlight"])
+        # Cross-feed duplicate titles are suppressed via the shared seen set
+        seen = set()
+        self.dash.parse_news_feed("A", rss, hide_words=["gossip"], seen_titles=seen)
+        self.assertEqual(self.dash.parse_news_feed("B", rss, hide_words=["gossip"], seen_titles=seen), [])
+        # max_per_feed caps the count
+        self.assertEqual(len(self.dash.parse_news_feed("C", rss, max_per_feed=1)), 1)
+
+    def test_api_header_only_mode_and_rate_limit(self):
+        # Repeated bad tokens get delayed but never lock the owner out
+        for _ in range(6):
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("/api/status", token="WRONG")
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+        code, _, _ = self._req("/api/status")
+        self.assertEqual(code, 200)
+
+        # require_header_token: API calls must use a header, not ?token=
+        self.dash.CONFIG["phone_control"]["require_header_token"] = True
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self._req("/api/status")
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+            code, _, _ = self._req("/api/status", use_header=True)
+            self.assertEqual(code, 200)
+        finally:
+            self.dash.CONFIG["phone_control"].pop("require_header_token", None)
+
     def test_dashboard_config_validation(self):
         cfg = self.dash.deep_merge_config(self.dash.DEFAULT_CONFIG, {
             "pages_enabled": ["main", "nope", "photos"],
-            "phone_control": {"port": "abc", "token": "CHANGE_ME_TOKEN"},
-            "slideshow": {"interval_seconds": -5},
+            "phone_control": {"port": "abc", "token": "CHANGE_ME_TOKEN", "bind": "not-an-ip", "require_header_token": "yes"},
+            "slideshow": {"interval_seconds": -5, "photo_refresh_seconds": 0},
             "news": {"read_time_seconds": 0, "feeds": {"OK": "https://example.com/rss", "BAD": "not-a-url"}},
             "latitude": "north",
         })
         issues = self.dash.validate_config(cfg)
         self.assertEqual(cfg["pages_enabled"], ["main", "photos"])
         self.assertEqual(cfg["phone_control"]["port"], 8765)
+        self.assertEqual(cfg["phone_control"]["bind"], "0.0.0.0")
+        self.assertNotIn("require_header_token", cfg["phone_control"])
         self.assertEqual(cfg["slideshow"]["interval_seconds"], 15)
+        self.assertEqual(cfg["slideshow"]["photo_refresh_seconds"], 90)
         self.assertEqual(cfg["news"]["read_time_seconds"], 10)
         # Deep merge keeps the default feeds, adds ours and drops only the invalid one
         self.assertEqual(cfg["news"]["feeds"].get("OK"), "https://example.com/rss")
@@ -869,6 +918,32 @@ class TestFullStackV19(unittest.TestCase):
             self.assertEqual(cam["kind"], "builtin")
             self.assertTrue(cam["by_id"].endswith("-video-index0"))
 
+    def test_menu_camera_buttons(self):
+        bot = self.bot
+        kb = json.dumps(bot.build_dash_keyboard())
+        self.assertIn("cam:snap", kb)
+        self.assertIn("cam:snapshot", kb)
+
+        sent, toasts, edits = [], [], []
+        orig = (bot.capture_snapshot, bot.send_photo, bot.answer_callback, bot.edit_message)
+        bot.capture_snapshot = lambda device=None: (b"\xff\xd8fakejpeg", None)
+        bot.send_photo = lambda token, chat, jpg, caption="", timeout=25: sent.append((jpg, caption))
+        bot.answer_callback = lambda token, cb_id, text="": toasts.append(text)
+        bot.edit_message = lambda token, chat, mid, text, reply_markup=None: edits.append(text)
+        try:
+            cbq = {
+                "id": "cb2",
+                "from": {"id": 123, "is_bot": False},
+                "message": {"message_id": 78, "chat": {"id": 123, "type": "private"}},
+                "data": "cam:snap",
+            }
+            bot.handle_callback_query({"DASH_URL": self.base_url, "DASH_TOKEN": "TEST_SECRET_TOKEN_19"}, "TOKEN", "123", cbq)
+        finally:
+            bot.capture_snapshot, bot.send_photo, bot.answer_callback, bot.edit_message = orig
+        self.assertEqual(sent[0][0], b"\xff\xd8fakejpeg")
+        self.assertEqual(toasts, ["Photo sent"])
+        self.assertEqual(len(edits), 1)
+
     def test_technews_parsing_dedup_and_quiet_hours(self):
         bot = self.bot
         rss = (
@@ -956,6 +1031,31 @@ class TestFullStackV19(unittest.TestCase):
                     bot.TECH_NEWS_CONFIG_PATH,
                     bot.fetch_tech_news_items,
                 ) = orig
+
+    def test_technews_quiet_hours_boundaries_and_seen_cap(self):
+        # 22-7 quiet window boundaries (minutes of day)
+        start, end = self.bot.parse_hour_range("22-7")
+        self.assertTrue(self.bot.is_in_schedule(22 * 60, start, end))
+        self.assertFalse(self.bot.is_in_schedule(21 * 60 + 59, start, end))
+        self.assertTrue(self.bot.is_in_schedule(6 * 60 + 59, start, end))
+        self.assertFalse(self.bot.is_in_schedule(7 * 60, start, end))
+
+        with tempfile.TemporaryDirectory() as td:
+            orig = self.bot.TECH_NEWS_STATE_PATH
+            try:
+                self.bot.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
+                # save caps the store to the newest TECH_NEWS_MAX_SEEN entries
+                self.bot.save_news_seen({f"k{i}": 1000.0 + i for i in range(self.bot.TECH_NEWS_MAX_SEEN + 100)})
+                with open(self.bot.TECH_NEWS_STATE_PATH, encoding="utf-8") as f:
+                    saved = json.load(f)
+                self.assertEqual(len(saved), self.bot.TECH_NEWS_MAX_SEEN)
+                # load drops entries older than the 30-day window
+                now = self.bot.time.time()
+                with open(self.bot.TECH_NEWS_STATE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"old": now - 40 * 86400, "fresh": now}, f)
+                self.assertEqual(list(self.bot.load_news_seen()), ["fresh"])
+            finally:
+                self.bot.TECH_NEWS_STATE_PATH = orig
 
     def test_bot_conf_validation(self):
         bot = self.bot

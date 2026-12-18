@@ -142,6 +142,8 @@ DEFAULT_CONFIG = {
     "slideshow": {
         "interval_seconds": 15,
         "server_photo_interval_seconds": 8,
+        "photo_refresh_seconds": 90,
+        "image_expiry_days": 3,
         "local_folder": "~/slides_local",
         "cache_folder": "~/slides",
         "max_cached_files": 10,
@@ -277,13 +279,27 @@ def validate_config(cfg):
         token = str(pc.get("token", ""))
         if not token or token == "CHANGE_ME_TOKEN":
             warn("phone_control.token is empty or still CHANGE_ME_TOKEN - set a long random secret")
+        bind = str(pc.get("bind", "0.0.0.0") or "0.0.0.0")
+        try:
+            import ipaddress
+
+            ipaddress.ip_address(bind)
+        except ValueError:
+            warn(f"phone_control.bind {bind!r} is not a valid IP - using 0.0.0.0")
+            pc["bind"] = "0.0.0.0"
+        if not isinstance(pc.get("require_header_token", False), bool):
+            warn("phone_control.require_header_token must be true or false - ignored")
+            pc.pop("require_header_token", None)
     elif pc is not None:
         warn("phone_control must be an object - using the default")
         cfg["phone_control"] = copy.deepcopy(DEFAULT_CONFIG["phone_control"])
 
     sl = cfg.get("slideshow")
     if isinstance(sl, dict):
-        for key, default in (("interval_seconds", 15), ("max_cached_files", 10), ("crossfade_steps", 8)):
+        for key, default in (
+            ("interval_seconds", 15), ("max_cached_files", 10), ("crossfade_steps", 8),
+            ("photo_refresh_seconds", 90), ("image_expiry_days", 3),
+        ):
             try:
                 if float(sl.get(key, default)) <= 0:
                     raise ValueError
@@ -1255,6 +1271,40 @@ def weather_worker():
 
         time.sleep(sleep_sec)
 
+def parse_news_feed(source_name, rss_bytes, max_per_feed=5, hide_words=(), high_words=(), seen_titles=None):
+    """Parse one RSS feed into ticker items. Pure (no network) so it can be unit tested."""
+    items = []
+    seen_titles = seen_titles if seen_titles is not None else set()
+    feed = feedparser.parse(rss_bytes)
+    count = 0
+    for entry in feed.entries:
+        if count >= max_per_feed:
+            break
+        raw_title = safe_tcl(entry.title.strip())
+        clean_title = " ".join(raw_title.split())
+        title_lower = clean_title.lower()
+        if any(hw in title_lower for hw in hide_words):
+            continue
+        sim_key = clean_title.lower()[:40]
+        if sim_key in seen_titles:
+            continue
+        seen_titles.add(sim_key)
+        is_new = False
+        if hasattr(entry, "published_parsed") and entry.published_parsed:
+            # published_parsed is UTC - convert as UTC (time.mktime would assume local time)
+            entry_ts = datetime.datetime(*entry.published_parsed[:6], tzinfo=datetime.timezone.utc).timestamp()
+            if time.time() - entry_ts < 1800:
+                is_new = True
+        items.append({
+            "source": source_name,
+            "title": clean_title,
+            "is_new": is_new,
+            "highlight": any(hw in title_lower for hw in high_words),
+        })
+        count += 1
+    return items
+
+
 def news_worker():
     cached = load_cache("news")
     if cached:
@@ -1273,38 +1323,14 @@ def news_worker():
             try:
                 r_feed = HTTP_SESSION.get(url, headers=headers, timeout=(5, 10))
                 r_feed.raise_for_status()
-                feed = feedparser.parse(r_feed.content)
-                count = 0
-                for entry in feed.entries:
-                    if count >= CONFIG["news"].get("max_per_feed", 5):
-                        break
-                    raw_title = safe_tcl(entry.title.strip())
-                    clean_title = " ".join(raw_title.split())
-
-                    title_lower = clean_title.lower()
-                    if any(hw in title_lower for hw in hide_words):
-                        continue
-
-                    sim_key = clean_title.lower()[:40]
-                    if sim_key in seen_titles:
-                        continue
-                    seen_titles.add(sim_key)
-
-                    is_new = False
-                    if hasattr(entry, "published_parsed") and entry.published_parsed:
-                        entry_ts = time.mktime(entry.published_parsed)
-                        if time.time() - entry_ts < 1800:
-                            is_new = True
-
-                    is_highlight = any(hw in title_lower for hw in high_words)
-
-                    all_items.append({
-                        "source": source_name,
-                        "title": clean_title,
-                        "is_new": is_new,
-                        "highlight": is_highlight
-                    })
-                    count += 1
+                all_items.extend(parse_news_feed(
+                    source_name,
+                    r_feed.content,
+                    max_per_feed=CONFIG["news"].get("max_per_feed", 5),
+                    hide_words=hide_words,
+                    high_words=high_words,
+                    seen_titles=seen_titles,
+                ))
             except Exception as e:
                 log_net_error(f"news:{source_name}", f"Error parsing feed {source_name}: {e}")
 
@@ -2790,11 +2816,13 @@ def photo_manager_worker(img_width, img_height):
             now_ts = time.time()
             files = sorted(glob.glob(f"{IMG_CACHE_DIR}/*.jpg"), key=os.path.getmtime)
             max_cache = max(8, int(CONFIG["slideshow"].get("max_cached_files", 12)))
+            refresh_sec = max(10, int(CONFIG["slideshow"].get("photo_refresh_seconds", 90)))
+            expiry_days = max(1.0, float(CONFIG["slideshow"].get("image_expiry_days", 3)))
 
-            # Expire stale images older than 3 days so old photos never get stuck
+            # Expire stale images so old photos never get stuck
             for fpath in list(files):
                 try:
-                    if len(files) > 3 and (now_ts - os.path.getmtime(fpath)) > 3 * 86400:
+                    if len(files) > 3 and (now_ts - os.path.getmtime(fpath)) > expiry_days * 86400:
                         os.remove(fpath)
                         files.remove(fpath)
                 except Exception:
@@ -2807,8 +2835,8 @@ def photo_manager_worker(img_width, img_height):
                 except Exception:
                     break
 
-            # Continuously rotate in fresh images even when cache is full (every 90s)
-            need_fresh = (len(files) < max_cache) or ((now_ts - last_rotate_ts) >= 90)
+            # Continuously rotate in fresh images even when cache is full
+            need_fresh = (len(files) < max_cache) or ((now_ts - last_rotate_ts) >= refresh_sec)
             if need_fresh:
                 downloaded = False
                 for _attempt in range(len(PHOTO_SOURCE_CYCLE)):
@@ -2828,7 +2856,7 @@ def photo_manager_worker(img_width, img_height):
                             files.pop(0)
                         except Exception:
                             break
-                    sleep_sec = 4 if len(files) < max_cache else 90
+                    sleep_sec = 4 if len(files) < max_cache else refresh_sec
         except Exception as e:
             log_net_error("photo_mgr", f"Photo manager error (retry in {backoff}s): {e}")
             sleep_sec = backoff
@@ -2839,6 +2867,33 @@ def photo_manager_worker(img_width, img_height):
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+# Bad-token rate limiting: repeated failures from one client get a small delay.
+# The owner is never locked out - a valid token always succeeds immediately.
+_AUTH_FAIL_LOCK = threading.Lock()
+_AUTH_FAILURES = {}
+AUTH_FAIL_WINDOW_SEC = 60
+AUTH_FAIL_DELAY_AFTER = 5
+AUTH_FAIL_MAX_DELAY_SEC = 10.0
+
+
+def _record_auth_failure(ip):
+    now = time.time()
+    with _AUTH_FAIL_LOCK:
+        for key in [k for k, v in _AUTH_FAILURES.items() if not v or now - v[-1] > AUTH_FAIL_WINDOW_SEC]:
+            del _AUTH_FAILURES[key]
+        times = [t for t in _AUTH_FAILURES.get(ip, []) if now - t < AUTH_FAIL_WINDOW_SEC]
+        times.append(now)
+        _AUTH_FAILURES[ip] = times[-50:]
+        count = len(times)
+    if count >= AUTH_FAIL_DELAY_AFTER:
+        time.sleep(min(AUTH_FAIL_MAX_DELAY_SEC, 0.5 * (count - AUTH_FAIL_DELAY_AFTER + 1)))
+
+
+def _clear_auth_failures(ip):
+    with _AUTH_FAIL_LOCK:
+        _AUTH_FAILURES.pop(ip, None)
+
 
 class PhoneControlHandler(BaseHTTPRequestHandler):
     def setup(self):
@@ -2860,10 +2915,18 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         return tok
 
     def _check_auth(self, parsed):
+        pc = CONFIG.get("phone_control", {})
+        expected = str(pc.get("token", "CHANGE_ME_TOKEN"))
+        # Optional hardening: API calls must send the token in a header, not the URL
+        # (URLs end up in shell history, logs and Telegram messages).
+        if pc.get("require_header_token") and parsed.path.startswith("/api/"):
+            if urllib.parse.parse_qs(parsed.query).get("token"):
+                return False, ""
         tok = self._extract_token(parsed)
-        expected = str(CONFIG.get("phone_control", {}).get("token", "CHANGE_ME_TOKEN"))
         if not tok or not hmac.compare_digest(tok, expected):
+            _record_auth_failure(self.client_address[0])
             return False, tok
+        _clear_auth_failures(self.client_address[0])
         return True, tok
 
     def _send_json(self, payload, status=200):
@@ -3703,10 +3766,12 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         self._send_json(resp)
 
 def start_phone_server():
-    port = CONFIG["phone_control"].get("port", 8765)
+    pc = CONFIG.get("phone_control", {})
+    port = pc.get("port", 8765)
+    bind = str(pc.get("bind", "0.0.0.0") or "0.0.0.0")
     try:
-        server = _ThreadingHTTPServer(("0.0.0.0", port), PhoneControlHandler)
-        log_msg(f"Phone control server running on port {port}")
+        server = _ThreadingHTTPServer((bind, port), PhoneControlHandler)
+        log_msg(f"Phone control server running on {bind}:{port}")
         server.serve_forever()
     except Exception as e:
         log_msg(f"Phone control server error: {e}")

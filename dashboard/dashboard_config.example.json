@@ -28,6 +28,8 @@
   "phone_control": {
     "enabled": true,
     "port": 8765,
+    "bind": "0.0.0.0",
+    "require_header_token": false,
     "token": "CHANGE_ME_TOKEN"
   },
   "slideshow": {
@@ -36,7 +38,9 @@
     "local_folder": "~/slides_local",
     "cache_folder": "~/slides",
     "max_cached_files": 10,
-    "crossfade_steps": 8
+    "crossfade_steps": 8,
+    "photo_refresh_seconds": 90,
+    "image_expiry_days": 3
   },
   "news": {
     "read_time_seconds": 10,

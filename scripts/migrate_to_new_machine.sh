@@ -15,7 +15,9 @@ set -euo pipefail
 OUTPUT_DIR="/var/backups/homeserver_2026"
 TARGET_USER="${SUDO_USER:-}"
 WITH_ADGUARD=0
+ENCRYPT=0
 RESTORE_FILE=""
+BACKUP_PASSPHRASE_FILE="${BACKUP_PASSPHRASE_FILE:-/etc/vickyhome-backup.key}"
 
 usage() {
     cat <<'EOT'
@@ -25,9 +27,12 @@ Package mode (default, run on the old machine):
   --output DIR      Where to write the archive (default: /var/backups/homeserver_2026)
   --with-adguard    Also include /opt/AdGuardHome/AdGuardHome.yaml (DNS settings + filter lists)
   --user NAME       Desktop user owning the dashboard configs (default: $SUDO_USER)
+  --encrypt         Encrypt the archive with gpg/AES256. Passphrase from
+                    $VICKYHOME_BACKUP_PASSPHRASE or /etc/vickyhome-backup.key (0600).
 
 Restore mode (run on the new machine after install.sh):
   --restore FILE    Extract a migration archive back into /etc and the user's home
+                    (.tar.gz.gpg archives are decrypted automatically)
 
   -h, --help        Show this help
 
@@ -43,6 +48,7 @@ while [ $# -gt 0 ]; do
         --output) OUTPUT_DIR="$2"; shift 2 ;;
         --user) TARGET_USER="$2"; shift 2 ;;
         --with-adguard) WITH_ADGUARD=1; shift ;;
+        --encrypt) ENCRYPT=1; shift ;;
         --restore) RESTORE_FILE="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1"; usage; exit 1 ;;
@@ -62,6 +68,14 @@ TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
 
 STAMP="$(date '+%Y%m%d-%H%M%S')"
 
+get_passphrase() {
+    if [ -n "${VICKYHOME_BACKUP_PASSPHRASE:-}" ]; then
+        printf '%s' "$VICKYHOME_BACKUP_PASSPHRASE"
+    elif [ -r "$BACKUP_PASSPHRASE_FILE" ]; then
+        cat "$BACKUP_PASSPHRASE_FILE"
+    fi
+}
+
 # ---------------------------------------------------------------- restore mode
 if [ -n "$RESTORE_FILE" ]; then
     [ -f "$RESTORE_FILE" ] || { echo "Archive not found: $RESTORE_FILE"; exit 1; }
@@ -75,7 +89,21 @@ if [ -n "$RESTORE_FILE" ]; then
 
     STAGE="$(mktemp -d)"
     trap 'rm -rf "$STAGE"' EXIT
-    tar -xzf "$RESTORE_FILE" -C "$STAGE" --no-same-owner
+
+    if [ "${RESTORE_FILE%.gpg}" != "$RESTORE_FILE" ]; then
+        PASS="$(get_passphrase)"
+        if [ -z "$PASS" ]; then
+            echo "Encrypted archive needs a passphrase: set VICKYHOME_BACKUP_PASSPHRASE or create ${BACKUP_PASSPHRASE_FILE}"
+            exit 1
+        fi
+        echo "Decrypting archive..."
+        printf '%s' "$PASS" | gpg --batch --yes --passphrase-fd 0 -o "$STAGE/archive.tar.gz" -d "$RESTORE_FILE"
+        RESTORE_PLAIN="$STAGE/archive.tar.gz"
+    else
+        RESTORE_PLAIN="$RESTORE_FILE"
+    fi
+    tar -xzf "$RESTORE_PLAIN" -C "$STAGE" --no-same-owner
+    rm -f "$STAGE/archive.tar.gz"
 
     restore_file() {
         # restore_file <src> <dest> <mode> <owner>
@@ -196,12 +224,30 @@ EOT
 umask 0077
 tar -czf "$ARCHIVE" -C "$STAGE" .
 chmod 0600 "$ARCHIVE"
+FILES_COUNT="$(tar -tzf "$ARCHIVE" | grep -cv '/$')"
+
+if [ "$ENCRYPT" -eq 1 ]; then
+    PASS="$(get_passphrase)"
+    if ! command -v gpg >/dev/null 2>&1; then
+        echo "gpg not installed - keeping plaintext archive."
+    elif [ -z "$PASS" ]; then
+        echo "No passphrase (set VICKYHOME_BACKUP_PASSPHRASE or create ${BACKUP_PASSPHRASE_FILE}) - keeping plaintext archive."
+    elif printf '%s' "$PASS" | gpg --batch --yes --symmetric --cipher-algo AES256 --passphrase-fd 0 -o "${ARCHIVE}.gpg" "$ARCHIVE" 2>/dev/null; then
+        rm -f "$ARCHIVE"
+        ARCHIVE="${ARCHIVE}.gpg"
+        echo "Encrypted migration archive with gpg/AES256."
+    else
+        rm -f "${ARCHIVE}.gpg"
+        echo "Encryption failed - keeping plaintext archive."
+    fi
+fi
+
 ( cd "$OUTPUT_DIR" && sha256sum "$(basename "$ARCHIVE")" > "${ARCHIVE}.sha256" )
 
 echo ""
 echo "Migration archive: ${ARCHIVE}"
 echo "Checksum         : $(cut -d' ' -f1 "${ARCHIVE}.sha256")"
-echo "Files            : $(tar -tzf "$ARCHIVE" | grep -cv '/$')"
+echo "Files            : ${FILES_COUNT}"
 echo ""
 echo "Copy the archive + .sha256 to the new machine, then:"
 echo "  sudo bash scripts/migrate_to_new_machine.sh --restore /path/to/$(basename "$ARCHIVE")"
