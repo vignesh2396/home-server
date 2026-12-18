@@ -21,6 +21,7 @@ import random
 import shutil
 import socket
 import socketserver
+import ssl
 import urllib.parse
 import threading
 import subprocess
@@ -39,6 +40,7 @@ if _HERE_DIR not in sys.path:
     sys.path.insert(0, _HERE_DIR)
 import vickyhome_theme  # noqa: E402
 import vickyhome_util  # noqa: E402
+import vickyhome_push  # noqa: E402
 from vickyhome_theme import CELEBRATION_THEMES, THEMES  # noqa: E402
 from vickyhome_util import _countdown_label, _format_rate, get_moon_phase, safe_tcl  # noqa: E402
 
@@ -140,7 +142,12 @@ DEFAULT_CONFIG = {
     "phone_control": {
         "enabled": True,
         "port": 8765,
-        "token": "CHANGE_ME_TOKEN"
+        "bind": "0.0.0.0",
+        "require_header_token": False,
+        "token": "CHANGE_ME_TOKEN",
+        "https_port": 0,
+        "certfile": "",
+        "keyfile": ""
     },
     "slideshow": {
         "interval_seconds": 15,
@@ -212,11 +219,11 @@ DEFAULT_CONFIG = {
 
 CONFIG_LOCK = threading.Lock()
 EVENTS_LOCK = threading.Lock()
-VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos")
+VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos", "security")
 LEAN_PAGE_KEYS = ("main", "sky", "flight")
 
 
-PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
+PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6, "security": 7}
 
 
 def enabled_page_indices(cfg=None):
@@ -308,6 +315,20 @@ def validate_config(cfg):
         if not isinstance(pc.get("require_header_token", False), bool):
             warn("phone_control.require_header_token must be true or false - ignored")
             pc.pop("require_header_token", None)
+        try:
+            hp = int(pc.get("https_port", 0) or 0)
+            if not 0 <= hp <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            warn(f"phone_control.https_port {pc.get('https_port')!r} is invalid - disabled")
+            pc["https_port"] = 0
+        if int(pc.get("https_port", 0) or 0) > 0:
+            for key in ("certfile", "keyfile"):
+                p = str(pc.get(key, "") or "")
+                if not p or not os.path.exists(p):
+                    warn(f"phone_control.{key} is missing - HTTPS listener disabled")
+                    pc["https_port"] = 0
+                    break
     elif pc is not None:
         warn("phone_control must be an object - using the default")
         cfg["phone_control"] = copy.deepcopy(DEFAULT_CONFIG["phone_control"])
@@ -1055,6 +1076,13 @@ def record_alert_event(kind, message, priority="info"):
     }
     with STATE.lock:
         STATE.alert_history = [entry] + STATE.alert_history[:24]
+    if entry["priority"] == "urgent":
+        # Push the alert to subscribed phones (no-op until configured over HTTPS)
+        threading.Thread(
+            target=send_push_to_all,
+            args=(f"vickyhome: {entry['kind']}", entry["message"], "/"),
+            daemon=True,
+        ).start()
 
 
 def refresh_events_state():
@@ -2940,6 +2968,60 @@ def photo_manager_worker(img_width, img_height):
         time.sleep(sleep_sec)
 
 # ================= PHONE CONTROL HTTP SERVER =================
+# PWA push notifications (Web Push implemented in vickyhome_push.py).
+PUSH_KEYS_PATH = os.path.join(CACHE_DIR, "push_vapid.pem")
+PUSH_SUBS_PATH = os.path.join(CACHE_DIR, "push_subscriptions.json")
+_PUSH_LOCK = threading.Lock()
+
+SERVICE_WORKER_JS = """self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {}
+  event.waitUntil(self.registration.showNotification(data.title || "vickyhome", {
+    body: data.body || "",
+    data: { url: data.url || "/" },
+    tag: "vickyhome-alert"
+  }));
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(clients.openWindow(event.notification.data.url || "/"));
+});
+"""
+
+
+def push_status():
+    return {
+        "available": vickyhome_push.push_available(),
+        "subscriptions": len(vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)),
+        "https": bool(CONFIG.get("phone_control", {}).get("https_port")),
+    }
+
+
+def send_push_to_all(title, body, url="/"):
+    """Notify every subscribed PWA (best effort, never raises). Returns the sent count."""
+    if not vickyhome_push.push_available():
+        return 0
+    sent = 0
+    with _PUSH_LOCK:
+        subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+        if not subs:
+            return 0
+        priv, _pub = vickyhome_push.load_or_create_vapid_keys(PUSH_KEYS_PATH)
+        kept = []
+        for sub in subs:
+            ok, status, _err = vickyhome_push.send_push(sub, title, body, url=url, vapid_priv=priv)
+            if ok:
+                sent += 1
+                kept.append(sub)
+            elif status in (404, 410):
+                continue  # expired subscription - drop it
+            else:
+                kept.append(sub)
+        if len(kept) != len(subs):
+            vickyhome_push.save_subscriptions(PUSH_SUBS_PATH, kept)
+    return sent
+
+
 # Live wall preview for the Phone Remote: capture the dashboard's own X display.
 _WALL_PREVIEW_LOCK = threading.Lock()
 _WALL_PREVIEW = {"ts": 0.0, "data": b"", "ctype": "image/jpeg"}
@@ -3060,6 +3142,17 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
 
+        if parsed.path == "/sw.js":
+            # Static service worker (no secrets) - browsers fetch it without a token.
+            raw = SERVICE_WORKER_JS.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if parsed.path == "/icon.svg":
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
@@ -3087,6 +3180,15 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
+            return
+
+        if parsed.path == "/api/push/status":
+            st = push_status()
+            if st["available"]:
+                with _PUSH_LOCK:
+                    _priv, pub = vickyhome_push.load_or_create_vapid_keys(PUSH_KEYS_PATH)
+                st["public_key"] = pub
+            self._send_json(st)
             return
 
         if parsed.path == "/api/metrics":
@@ -3200,7 +3302,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/status":
-            page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos"]
+            page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos", "Security"]
             with STATE.lock:
                 cur_p = STATE.active_page
                 s = dict(STATE.system)
@@ -3266,7 +3368,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
 
         manifest_href = "/manifest.json?" + urllib.parse.urlencode({"token": token})
         js_token = json.dumps(token)
-        _page_names = {0: "Main", 1: "Weather", 2: "System", 3: "Money", 4: "Sky Dome", 5: "Flight Radar", 6: "Server Photos"}
+        _page_names = {0: "Main", 1: "Weather", 2: "System", 3: "Money", 4: "Sky Dome", 5: "Flight Radar", 6: "Server Photos", 7: "Security"}
         slide_btns = "".join(
             f'<button id="pg{p}" onclick="setPage({p})">{i + 1}. {_page_names.get(p, p)}</button>'
             for i, p in enumerate(enabled_page_indices())
@@ -3382,6 +3484,14 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     <div class="card">
       <h2>Live Wall Preview <span id="pvLbl" style="color:#64748B;font-size:0.72rem;">auto 5s</span></h2>
       <img id="pvImg" alt="wall preview" style="width:100%;border-radius:10px;border:1px solid #1E293B;background:#050912;min-height:120px;" />
+    </div>
+
+    <div class="card">
+      <h2>Notifications <span id="pushLbl" style="color:#64748B;font-size:0.72rem;">--</span></h2>
+      <div class="btn-row">
+        <button class="btn-green" onclick="enablePush()">Enable Push</button>
+        <button class="btn-muted" onclick="testPush()">Test</button>
+      </div>
     </div>
 
     <div class="card">
@@ -3661,6 +3771,41 @@ document.getElementById('pvImg').onload = function() {{
 }};
 setInterval(refreshPreview, 5000);
 refreshPreview();
+
+// Web Push notifications (requires HTTPS + browser support)
+function pushSupported() {{
+  return "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext;
+}}
+function urlB64ToUint8Array(base64) {{
+  const padding = "=".repeat((4 - base64.length % 4) % 4);
+  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}}
+async function refreshPushLbl() {{
+  const el = document.getElementById("pushLbl");
+  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; return; }}
+  try {{
+    const d = await (await fetch(apiUrl("push/status"))).json();
+    el.textContent = d.subscriptions + " device(s)";
+  }} catch (e) {{ el.textContent = "--"; }}
+}}
+async function enablePush() {{
+  if (!pushSupported()) {{ showToast("Push needs HTTPS on this page"); return; }}
+  try {{
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {{ showToast("Notifications blocked"); return; }}
+    const st = await (await fetch(apiUrl("push/status"))).json();
+    const sub = await reg.pushManager.subscribe({{
+      userVisibleOnly: true,
+      applicationServerKey: urlB64ToUint8Array(st.public_key)
+    }});
+    postApi("push/subscribe", sub.toJSON(), refreshPushLbl);
+  }} catch (e) {{ showToast("Push setup failed: " + e); }}
+}}
+function testPush() {{ postApi("push/test", {{}}); }}
+setInterval(refreshPushLbl, 30000);
+refreshPushLbl();
 </script>
 </body>
 </html>
@@ -3825,6 +3970,14 @@ refreshPreview();
             elif endpoint == "flights/toggle":
                 STATE.flight_map_toggle_req = True
                 resp = {"status": "Toggled flight map"}
+            elif endpoint == "push/subscribe":
+                ok_p, msg_p, count_p = vickyhome_push.add_subscription(PUSH_SUBS_PATH, data)
+                resp = {"status": f"{msg_p} ({count_p})"} if ok_p else {"error": msg_p}
+            elif endpoint == "push/test":
+                sent_p = send_push_to_all("vickyhome test", "Push notifications are working!", "/")
+                resp = {"status": f"Sent to {sent_p} device(s)"} if sent_p else {
+                    "error": "No push devices (enable notifications on the Phone Remote over HTTPS)"
+                }
             elif endpoint == "flights/radius":
                 try:
                     if data.get("step") is not None:
@@ -3869,6 +4022,25 @@ def start_phone_server():
     pc = CONFIG.get("phone_control", {})
     port = pc.get("port", 8765)
     bind = str(pc.get("bind", "0.0.0.0") or "0.0.0.0")
+
+    # Optional HTTPS listener (needed for PWA push notifications / service worker).
+    https_port = int(pc.get("https_port", 0) or 0)
+    certfile = str(pc.get("certfile", "") or "")
+    keyfile = str(pc.get("keyfile", "") or "")
+    if https_port and certfile and keyfile and os.path.exists(certfile) and os.path.exists(keyfile):
+        def _https_loop():
+            try:
+                server = _ThreadingHTTPServer((bind, https_port), PhoneControlHandler)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(certfile, keyfile)
+                server.socket = ctx.wrap_socket(server.socket, server_side=True)
+                log_msg(f"Phone control HTTPS running on {bind}:{https_port}")
+                server.serve_forever()
+            except Exception as e:
+                log_msg(f"Phone control HTTPS error: {e}")
+
+        threading.Thread(target=_https_loop, daemon=True).start()
+
     try:
         server = _ThreadingHTTPServer((bind, port), PhoneControlHandler)
         log_msg(f"Phone control server running on {bind}:{port}")
@@ -4179,7 +4351,7 @@ class DashboardApp:
         root.bind("<R>", lambda e: self.reload_live_config(from_disk=True))
         root.bind("<e>", lambda e: self.cycle_celebration())
         root.bind("<E>", lambda e: self.cycle_celebration())
-        for num_i in range(1, 8):
+        for num_i in range(1, 10):
             root.bind(f"<KeyPress-{num_i}>", lambda e, n=num_i: self._on_num_key(n))
         root.bind("<Key>", lambda e: self.on_any_keypress(e))
 
@@ -4263,7 +4435,7 @@ class DashboardApp:
         self.page_dots_frame = tk.Frame(self.header_frame, bg="#070C16")
         self.page_dots_frame.pack(side=tk.RIGHT, padx=(6, 4))
         self.page_dot_labels = []
-        for idx_dot in range(7):
+        for idx_dot in range(8):
             dl = tk.Label(
                 self.page_dots_frame, text="\u25cf", font=("DejaVu Sans", 8),
                 bg="#070C16", fg="#334155", padx=2, cursor="hand2"
@@ -4362,6 +4534,9 @@ class DashboardApp:
 
         self.page_photos = tk.Frame(self.content_frame, bg="#060D1A", width=self.screen_w, height=self.top_h)
         self.build_page_photos()
+
+        self.page_security = tk.Frame(self.content_frame, bg=self.theme["bg"], width=self.screen_w, height=self.top_h)
+        self.build_page_security()
 
         # 3. Bottom News
         self.news_bar = ModernNewsBar(self.root, width=self.screen_w, height=self.news_h, theme=self.theme)
@@ -4554,6 +4729,43 @@ class DashboardApp:
         )
         self.photos_canvas.place(x=0, y=0)
         self.photos_canvas.bind("<Button-1>", self._on_photos_canvas_click)
+
+    # ---------------- PAGE 8: SECURITY CAMERA (OPT-IN SLIDE) ----------------
+    def build_page_security(self):
+        self._sec_page_last = 0.0
+        self._sec_snap_mtime = None
+        self._sec_snap_photo = None
+
+        self.c_sec_status = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_status.place(x=14, y=8, width=440, height=140)
+        self._themed_cards.append(self.c_sec_status)
+        t_sec = tk.Label(self.c_sec_status, text="SECURITY CAMERA", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_sec.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_sec)
+        self.lbl_sec_mode = tk.Label(self.c_sec_status, text="Mode: --", font=("DejaVu Sans", 16, "bold"), bg=self.theme["card_bg"], fg=self.theme["fg"])
+        self.lbl_sec_mode.pack(anchor="w", padx=12)
+        self.lbl_sec_cam = tk.Label(self.c_sec_status, text="Camera: --", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
+        self.lbl_sec_cam.pack(anchor="w", padx=12, pady=1)
+        self.lbl_sec_counts = tk.Label(self.c_sec_status, text="Events: --", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
+        self.lbl_sec_counts.pack(anchor="w", padx=12, pady=1)
+
+        self.c_sec_events = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_events.place(x=14 + 440 + 7, y=8, width=self.screen_w - 475, height=140)
+        self._themed_cards.append(self.c_sec_events)
+        t_sec_ev = tk.Label(self.c_sec_events, text="RECENT EVENTS", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_sec_ev.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_sec_ev)
+        self.sec_ev_container = tk.Frame(self.c_sec_events, bg=self.theme["card_bg"])
+        self.sec_ev_container.pack(fill=tk.BOTH, expand=True, padx=12, pady=2)
+
+        self.c_sec_snap = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_snap.place(x=14, y=156, width=self.screen_w - 28, height=self.top_h - 168)
+        self._themed_cards.append(self.c_sec_snap)
+        t_snap = tk.Label(self.c_sec_snap, text="LAST ALERT SNAPSHOT", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_snap.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_snap)
+        self.sec_snap_canvas = tk.Canvas(self.c_sec_snap, bg="#050912", highlightthickness=0)
+        self.sec_snap_canvas.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
 
     # ---------------- PAGE 2: WEATHER DETAIL ----------------
     def build_page_weather(self):
@@ -4933,7 +5145,7 @@ class DashboardApp:
         self.page_dots_frame.config(bg=hdr_bg)
         self.lbl_header_status.config(bg=hdr_bg, fg="#FFFFFF" if active_msg else "#94A3B8")
 
-        page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos"]
+        page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos", "Security"]
         cur_p = page_names[STATE.active_page] if 0 <= STATE.active_page < len(page_names) else "Main"
         paused_tag = " [PAUSED]" if STATE.rotation_paused else ""
         with STATE.lock:
@@ -5025,6 +5237,8 @@ class DashboardApp:
 
         if STATE.active_page == 1:
             self.hourly_canvas.draw_chart(w.get("hourly", []), self.theme)
+        if STATE.active_page == 7 and (time.time() - getattr(self, "_sec_page_last", 0.0)) >= 5:
+            self.update_security_page_ui()
 
         with STATE.lock:
             events = list(STATE.events)
@@ -6226,7 +6440,7 @@ class DashboardApp:
     def update_page_rotation(self):
         cycle_sec = CONFIG.get("page_cycle_seconds", 180)
         disp_sec = CONFIG.get("extra_page_display_seconds", 15)
-        page_map = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
+        page_map = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6, "security": 7}
         enabled = [page_map[k] for k in CONFIG.get("pages_enabled", ["main", "weather", "system", "money", "sky", "flight"]) if page_map.get(k, 0) != 0]
         if not enabled:
             enabled = [1, 2, 3, 4, 5, 6]
@@ -6253,7 +6467,7 @@ class DashboardApp:
         self.root.after(1000, self.update_page_rotation)
 
     def set_page(self, page_num):
-        page_num = int(page_num) % 7
+        page_num = int(page_num) % 8
         with STATE.lock:
             prev_p = STATE.active_page
             if prev_p == 5 and page_num != 5 and self._flight_auto_active:
@@ -6288,6 +6502,7 @@ class DashboardApp:
         self.page_sky.place_forget()
         self.page_flight.place_forget()
         self.page_photos.place_forget()
+        self.page_security.place_forget()
 
         if page_num == 0:
             self.page_main.place(x=0, y=0)
@@ -6310,6 +6525,86 @@ class DashboardApp:
         elif page_num == 6:
             self.page_photos.place(x=0, y=0)
             self.update_server_photos_slide(advance=True)
+        elif page_num == 7:
+            self.page_security.place(x=0, y=0)
+            self.update_security_page_ui()
+
+    def update_security_page_ui(self):
+        """Refresh the Security slide (status, recent events, last alert snapshot)."""
+        self._sec_page_last = time.time()
+        state = {}
+        try:
+            with open(SECURITY_STATE_FILE, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            state = st if isinstance(st, dict) else {}
+        except Exception:
+            state = {}
+
+        armed = bool(STATE.system.get("security_armed", False))
+        self.lbl_sec_mode.config(
+            text="Mode: ARMED (monitoring)" if armed else "Mode: Standby",
+            fg="#EF4444" if armed else self.theme["fg"],
+        )
+        cams = sorted(glob.glob("/dev/v4l/by-id/*-video-index0")) or sorted(glob.glob("/dev/video*"))
+        if cams:
+            self.lbl_sec_cam.config(
+                text=safe_tcl(f"Camera: {os.path.basename(cams[0])} ({os.path.realpath(cams[0])})")
+            )
+        else:
+            self.lbl_sec_cam.config(text="Camera: not detected")
+        self.lbl_sec_counts.config(
+            text=safe_tcl(
+                f"Total events: {state.get('total_events', 0)} "
+                f"(person {state.get('person_events', 0)}, motion {state.get('motion_events', 0)})"
+            )
+        )
+
+        for widget in self.sec_ev_container.winfo_children():
+            widget.destroy()
+        recent = (state.get("recent_events") or [])[-3:]
+        if recent:
+            for ev in reversed(recent):
+                row = tk.Frame(self.sec_ev_container, bg=self.theme["card_bg"])
+                row.pack(fill=tk.X, pady=1)
+                tk.Label(
+                    row, text=str(ev.get("type", "?")), font=("DejaVu Sans", 8, "bold"),
+                    bg="#DC2626" if ev.get("type") == "PERSON" else "#0284C7", fg="white", padx=5,
+                ).pack(side=tk.LEFT)
+                tk.Label(
+                    row, text=safe_tcl(f" {str(ev.get('ts', ''))[-8:]}  {str(ev.get('detail', ''))[:52]}"),
+                    font=("DejaVu Sans", 9), bg=self.theme["card_bg"], fg=self.theme["fg"],
+                ).pack(side=tk.LEFT)
+        else:
+            tk.Label(
+                self.sec_ev_container, text="No security events recorded yet",
+                font=("DejaVu Sans", 9), bg=self.theme["card_bg"], fg=self.theme["fg_sub"],
+            ).pack(anchor="w", pady=4)
+
+        # Last alert snapshot (written by the Telegram bot) - reload only when it changes
+        snap_path = os.path.join(os.path.dirname(SECURITY_STATE_FILE), "last_snapshot.jpg")
+        try:
+            mtime = os.path.getmtime(snap_path) if os.path.exists(snap_path) else None
+        except OSError:
+            mtime = None
+        if mtime != self._sec_snap_mtime:
+            self._sec_snap_mtime = mtime
+            self.sec_snap_canvas.delete("all")
+            self._sec_snap_photo = None
+            if mtime is not None:
+                try:
+                    cw = max(200, self.screen_w - 60)
+                    ch = max(120, self.top_h - 220)
+                    img = Image.open(snap_path).convert("RGB")
+                    img = ImageOps.contain(img, (cw, ch), method=RESAMPLE_MODE)
+                    self._sec_snap_photo = ImageTk.PhotoImage(img)
+                    self.sec_snap_canvas.create_image(cw // 2 + 14, ch // 2 + 8, image=self._sec_snap_photo)
+                except Exception as e:
+                    log_msg(f"Security snapshot display error: {e}")
+            if mtime is None:
+                self.sec_snap_canvas.create_text(
+                    self.screen_w // 2, (self.top_h - 168) // 2, text="No alert snapshot yet",
+                    fill="#475569", font=("DejaVu Sans", 12, "bold"),
+                )
 
     def step_flight_radius(self, direction):
         ok, msg, _km = apply_flight_radius(step=direction)

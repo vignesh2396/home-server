@@ -96,7 +96,7 @@ apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg lsb-release \
     python3 python3-tk python3-pil python3-pil.imagetk \
     python3-requests python3-feedparser python3-psutil \
-    python3-opencv python3-numpy \
+    python3-opencv python3-numpy python3-cryptography \
     ffmpeg fswebcam v4l-utils x11-xserver-utils imagemagick \
     fonts-lohit-taml \
     ufw
@@ -122,6 +122,7 @@ if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_theme.py"
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_push.py" "${TARGET_HOME}/vickyhome_push.py"
     install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
     if [ ! -f "${TARGET_HOME}/dashboard_config.json" ]; then
         cp "${REPO_DIR}/dashboard/dashboard_config.example.json" "${TARGET_HOME}/dashboard_config.json"
@@ -134,6 +135,7 @@ if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 
             "${TARGET_HOME}/vickyhome_media.py" \
             "${TARGET_HOME}/vickyhome_theme.py" \
             "${TARGET_HOME}/vickyhome_util.py" \
+            "${TARGET_HOME}/vickyhome_push.py" \
             "${TARGET_HOME}/start_dashboard.sh" \
             "${TARGET_HOME}/dashboard_config.json" \
             "${TARGET_HOME}/.config/autostart"

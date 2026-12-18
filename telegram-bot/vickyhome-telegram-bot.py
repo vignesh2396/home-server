@@ -1311,6 +1311,44 @@ def _clip_caption_part(caption, part_no, dur=None):
     return cap[:1024]
 
 
+CLIP_MAX_SEND_MB = 45.0
+
+
+def _clip_needs_reencode(size_bytes, limit_mb=CLIP_MAX_SEND_MB):
+    try:
+        return float(size_bytes) > float(limit_mb) * 1024 * 1024
+    except (TypeError, ValueError):
+        return False
+
+
+def _clip_reencode_attempts():
+    """(crf, scale factor or None) tried in order until a part fits Telegram's limit."""
+    return ((32, None), (34, 0.75), (36, 0.5))
+
+
+def _reencode_clip(src_path, dst_path, crf=32, scale_factor=None):
+    """Shrink a clip so Telegram accepts it. Returns dst_path on success or None."""
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", src_path,
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+        "-crf", str(crf), "-pix_fmt", "yuv420p",
+    ]
+    if scale_factor:
+        cmd += ["-vf", f"scale=trunc(iw*{scale_factor}/2)*2:trunc(ih*{scale_factor}/2)*2"]
+    cmd += ["-movflags", "+faststart", dst_path]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+        if res.returncode == 0 and os.path.exists(dst_path) and os.path.getsize(dst_path) >= 512:
+            return dst_path
+        print(
+            f"[clip re-encode failed] {(res.stderr or b'').decode('utf-8', 'ignore')[-160:]}",
+            file=sys.stderr, flush=True,
+        )
+    except Exception as e:
+        print(f"[clip re-encode error] {e}", file=sys.stderr, flush=True)
+    return None
+
+
 def _set_security_armed_flag(armed):
     with SECURITY_STATE_LOCK:
         st = _atomic_json_read(SECURITY_STATE_PATH, {})
@@ -1613,28 +1651,39 @@ class SecurityMonitor:
         return "\n".join(lines)
 
     def _send_clip_segment(self, token, chat_id, seg_path, caption, part_no):
-        """Send one finished video part (<=45 MB) and delete it."""
+        """Send one finished video part, re-encoding it first when it exceeds the limit."""
+        send_path = seg_path
+        reenc_tmps = []
         try:
             if not os.path.exists(seg_path) or os.path.getsize(seg_path) < 512:
+                return False
+            # Too big for Telegram? Re-encode with lower quality/resolution instead of skipping.
+            for crf, scale in _clip_reencode_attempts():
+                if not _clip_needs_reencode(os.path.getsize(send_path)):
+                    break
+                dst = f"{seg_path}.re{crf}.mp4"
+                reenc_tmps.append(dst)
+                got = _reencode_clip(send_path, dst, crf=crf, scale_factor=scale)
+                if got:
+                    send_path = got
+            size_mb = os.path.getsize(send_path) / (1024.0 * 1024.0)
+            if _clip_needs_reencode(os.path.getsize(send_path)):
+                self._safe_send(
+                    token, chat_id, send_message,
+                    f"Security clip part {part_no} skipped: still {size_mb:.0f} MB after re-encoding.",
+                )
                 return False
             dur = 0.0
             try:
                 out = subprocess.run(
                     ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                     "-of", "default=nw=1:nk=1", seg_path],
+                     "-of", "default=nw=1:nk=1", send_path],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
                 ).stdout.decode("utf-8", "ignore").strip()
                 dur = float(out or 0)
             except Exception:
                 dur = 0.0
-            size_mb = os.path.getsize(seg_path) / (1024.0 * 1024.0)
-            if size_mb > 45.0:
-                self._safe_send(
-                    token, chat_id, send_message,
-                    f"Security clip part {part_no} skipped: {size_mb:.0f} MB exceeds the Telegram upload limit.",
-                )
-                return False
-            with open(seg_path, "rb") as f:
+            with open(send_path, "rb") as f:
                 data = f.read()
             self._safe_send(
                 token, chat_id, send_video, data,
@@ -1649,10 +1698,11 @@ class SecurityMonitor:
             print(f"[security clip send error] {e}", file=sys.stderr, flush=True)
             return False
         finally:
-            try:
-                os.remove(seg_path)
-            except Exception:
-                pass
+            for tmp in reenc_tmps + [seg_path]:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
 
     def _finalize_and_send_clip(self, recorder, token, chat_id, caption, part_start=1):
         parts, err = recorder.finish()
@@ -1822,6 +1872,15 @@ class SecurityMonitor:
                             daemon=True,
                         ).start()
                         if ok_jpg:
+                            try:
+                                # Keep the last alert frame for the Security wall slide
+                                snap_path = os.path.join(SECURITY_WORK_DIR, "last_snapshot.jpg")
+                                tmp_path = snap_path + ".tmp"
+                                with open(tmp_path, "wb") as f:
+                                    f.write(jpg_buf.tobytes())
+                                os.replace(tmp_path, snap_path)
+                            except Exception as se:
+                                print(f"[security snapshot save error] {se}", file=sys.stderr, flush=True)
                             threading.Thread(
                                 target=self._safe_send,
                                 args=(token, chat_id, send_photo, jpg_buf.tobytes()),
@@ -1949,6 +2008,7 @@ SLIDE_ALIASES = {
     "1": 0, "main": 0, "home": 0, "clock": 0,
     "2": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
     "3": 5, "flight": 5, "flights": 5, "radar": 5,
+    "7": 7, "security": 7, "sec": 7, "camera": 7,
 }
 
 
@@ -2075,7 +2135,7 @@ def cmd_pause(cfg):
 def cmd_slide(cfg, arg):
     tok = (arg or "").strip().lower()
     if not tok:
-        return "Usage: /slide <1-3 | main | sky | flight | next | prev | play | pause>"
+        return "Usage: /slide <1-4 | main | sky | flight | security | next | prev | play | pause>"
     if tok in ("next", "prev", "previous"):
         delta = 1 if tok == "next" else -1
         res, err = dash_api(cfg, "/api/page/step", method="POST", payload={"delta": delta})
@@ -2094,7 +2154,7 @@ def cmd_slide(cfg, arg):
         if isinstance(res, dict) and res.get("error"):
             return res["error"]
         return res.get("status", "Switched slide") if isinstance(res, dict) else "Switched slide"
-    return "Unknown slide. Use 1-3, main, sky, flight, next, prev, play, or pause."
+    return "Unknown slide. Use 1-4, main, sky, flight, security, next, prev, play, or pause."
 
 
 def cmd_radar(cfg, arg):

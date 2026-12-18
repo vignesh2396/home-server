@@ -35,7 +35,10 @@
     "port": 8765,
     "bind": "0.0.0.0",
     "require_header_token": false,
-    "token": "CHANGE_ME_TOKEN"
+    "token": "CHANGE_ME_TOKEN",
+    "https_port": 0,
+    "certfile": "",
+    "keyfile": ""
   },
   "slideshow": {
     "interval_seconds": 15,

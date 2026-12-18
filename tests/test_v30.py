@@ -82,6 +82,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "dashboard" / "vickyhome_media.py",
             REPO_ROOT / "dashboard" / "vickyhome_theme.py",
             REPO_ROOT / "dashboard" / "vickyhome_util.py",
+            REPO_ROOT / "dashboard" / "vickyhome_push.py",
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
             REPO_ROOT / "telegram-bot" / "vickyhome_news.py",
@@ -526,6 +527,37 @@ class TestFullStackV19(unittest.TestCase):
         finally:
             self.dash.METRICS_HISTORY_PATH = orig
 
+    def test_push_helpers(self):
+        push = self.dash.vickyhome_push
+        self.assertEqual(push.b64url_decode(push.b64url(b"hello world")), b"hello world")
+        self.assertEqual(push._origin_of("https://fcm.googleapis.com/send/x"), "https://fcm.googleapis.com")
+        # Invalid subscriptions are rejected
+        self.assertIsNone(push.normalize_subscription({}))
+        self.assertIsNone(push.normalize_subscription({"endpoint": "http://insecure", "keys": {}}))
+        self.assertIsNone(push.normalize_subscription({"endpoint": "https://p.example/x", "keys": {"p256dh": "x", "auth": "y"}}))
+        # A well-formed subscription is normalized (65-byte p256dh, 16-byte auth)
+        good = {
+            "endpoint": "https://push.example.com/abc",
+            "keys": {"p256dh": push.b64url(b"\x04" + b"\x01" * 64), "auth": push.b64url(b"\x02" * 16)},
+        }
+        norm = push.normalize_subscription(good)
+        self.assertEqual(norm["endpoint"], good["endpoint"])
+        with tempfile.TemporaryDirectory() as td:
+            sub_path = os.path.join(td, "subs.json")
+            ok, _, count = push.add_subscription(sub_path, good)
+            self.assertTrue(ok)
+            self.assertEqual(count, 1)
+            ok, _, count = push.add_subscription(sub_path, good)  # same endpoint replaces
+            self.assertTrue(ok)
+            self.assertEqual(count, 1)
+
+        # Push status endpoint (available depends on cryptography; https off by default in tests)
+        code, _, body = self._req("/api/push/status")
+        self.assertEqual(code, 200)
+        st = json.loads(body.decode("utf-8"))
+        self.assertIn("available", st)
+        self.assertIn("subscriptions", st)
+
     def test_flight_radius_api(self):
         try:
             _, _, r_b = self._req("/api/flights/radius", method="POST", body={"km": 25})
@@ -681,9 +713,9 @@ class TestFullStackV19(unittest.TestCase):
         st = json.loads(st_b.decode("utf-8"))
         self.assertEqual((st["active_page"], st["active_page_name"]), (0, "Main"))
 
-        # Disabled slides are rejected (Weather/System/Money/Photos are not part
-        # of this wall any more) instead of being silently shown
-        for disabled in (1, 2, 3, 6):
+        # Disabled slides are rejected (Weather/System/Money/Photos/Security are not
+        # part of this wall by default) instead of being silently shown
+        for disabled in (1, 2, 3, 6, 7):
             _, _, dis_b = self._req("/api/page", method="POST", body={"page": disabled})
             self.assertIn("disabled", json.loads(dis_b.decode("utf-8"))["error"])
         self._req("/api/page", method="POST", body={"page": 0})
@@ -691,6 +723,7 @@ class TestFullStackV19(unittest.TestCase):
         # Enabled slide order respects pages_enabled
         self.assertEqual(self.dash.enabled_page_indices(), [0, 4, 5])
         self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": ["main", "sky"]}), [0, 4])
+        self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": ["main", "security"]}), [0, 7])
         self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": []}), [0])
 
         # Night Clock reflects immediately so the Telegram panel text changes on first tap
@@ -945,7 +978,7 @@ class TestFullStackV19(unittest.TestCase):
         # Slides outside the wall (system/money/photos/...) are not reachable through the bot
         for gone in ("system", "money", "photos", "weather"):
             self.assertIn("Unknown slide", self.bot.cmd_slide(bot_cfg, gone))
-        self.assertIn("1-3", self.bot.cmd_slide(bot_cfg, ""))
+        self.assertIn("1-4", self.bot.cmd_slide(bot_cfg, ""))
         self.assertIn("Theme set to OLED", self.bot.cmd_theme(bot_cfg, "oled"))
         self.assertIn("Banner displayed", self.bot.cmd_banner(bot_cfg, "!Movie starting"))
         self.assertIn("Brightness set to 65%", self.bot.cmd_brightness(bot_cfg, "65"))
