@@ -42,6 +42,8 @@ This branch (`dev/lean-profile`) ships the **lean profile**: only the core featu
 
 Plus: **news ticker**, **themes & night mode**, **festival celebration engine** (fireworks, snow, diya sparks...), **Phone Remote PWA** (`:8765`) and the **dashboard control API**.
 
+**Thought for the Day (Main slide)** - a categorized local quote bank (motivation, discipline, learning, technology, life, and Tamil Thirukkural with English meaning). One thought per day, deterministic per date, and nothing repeats until the whole pool has cycled. Pick categories in `dashboard_config.json` with `"thought_categories": [...]`; Tamil kurals automatically fall back to their English meaning when no Tamil font is installed (`fonts-lohit-taml` is installed by the installer).
+
 ### Telegram Bot & Security
 | Feature | What it does |
 | :--- | :--- |
