@@ -84,6 +84,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "dashboard" / "vickyhome_util.py",
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
+            REPO_ROOT / "telegram-bot" / "vickyhome_news.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-auth-alert.py",
             REPO_ROOT / "windows-launcher" / "vickyhome_launcher.py",
         ]
@@ -1160,6 +1161,9 @@ class TestFullStackV19(unittest.TestCase):
 
     def test_technews_parsing_dedup_and_quiet_hours(self):
         bot = self.bot
+        # Modularization: news/trending helpers live in vickyhome_news.py
+        self.assertEqual(bot.parse_feed_xml.__module__, "vickyhome_news")
+        self.assertEqual(bot.fetch_trending_repos.__module__, "vickyhome_news")
         rss = (
             '<rss version="2.0"><channel><title>Feed</title>'
             '<item><title>Agentic AI is here</title><link>https://example.com/a?utm_source=x</link>'
@@ -1181,32 +1185,32 @@ class TestFullStackV19(unittest.TestCase):
 
         # Tracking params are stripped so the same story dedups across feeds
         self.assertEqual(
-            bot._canonical_link("https://Example.com/a/?utm_source=x&id=2"),
-            bot._canonical_link("https://example.com/a?id=2"),
+            bot.vickyhome_news._canonical_link("https://Example.com/a/?utm_source=x&id=2"),
+            bot.vickyhome_news._canonical_link("https://example.com/a?id=2"),
         )
         self.assertEqual(bot.parse_hour_range("22-7"), (22 * 60, 7 * 60))
         self.assertEqual(bot.parse_hour_range("22:30-07:15"), (22 * 60 + 30, 7 * 60 + 15))
         self.assertIsNone(bot.parse_hour_range("nope"))
-        self.assertIsNotNone(bot._parse_pub_ts("Tue, 16 Dec 2026 10:00:00 GMT"))
-        self.assertIsNotNone(bot._parse_pub_ts("2026-12-16T08:00:00Z"))
+        self.assertIsNotNone(bot.vickyhome_news._parse_pub_ts("Tue, 16 Dec 2026 10:00:00 GMT"))
+        self.assertIsNotNone(bot.vickyhome_news._parse_pub_ts("2026-12-16T08:00:00Z"))
 
         dig = bot.format_technews_digest([{"label": "AI", "title": "Hello", "link": "https://example.com/a"}])
         self.assertIn("[AI] Hello", dig)
         self.assertIn("https://example.com/a", dig)
 
         with tempfile.TemporaryDirectory() as td:
-            orig = (bot.TECH_NEWS_STATE_PATH, bot.TECH_NEWS_SETTINGS_PATH, bot.TECH_NEWS_CONFIG_PATH, bot.fetch_tech_news_items)
+            orig = (bot.vickyhome_news.TECH_NEWS_STATE_PATH, bot.vickyhome_news.TECH_NEWS_SETTINGS_PATH, bot.vickyhome_news.TECH_NEWS_CONFIG_PATH, bot.vickyhome_news.fetch_tech_news_items)
             try:
-                bot.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
-                bot.TECH_NEWS_SETTINGS_PATH = os.path.join(td, "settings.json")
-                bot.TECH_NEWS_CONFIG_PATH = os.path.join(td, "feeds.json")
+                bot.vickyhome_news.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
+                bot.vickyhome_news.TECH_NEWS_SETTINGS_PATH = os.path.join(td, "settings.json")
+                bot.vickyhome_news.TECH_NEWS_CONFIG_PATH = os.path.join(td, "feeds.json")
                 fake = [
                     {"title": "Agentic AI news", "link": "https://example.com/a", "published": "", "label": "AI"},
                     {"title": "Agentic AI news", "link": "https://other.com/a", "published": "", "label": "HN"},
                     {"title": "Old story", "link": "https://example.com/old", "published": "", "label": "AI"},
                     {"title": "Horoscope today", "link": "https://example.com/h", "published": "", "label": "AI"},
                 ]
-                bot.fetch_tech_news_items = lambda feeds=None: list(fake)
+                bot.vickyhome_news.fetch_tech_news_items = lambda feeds=None: list(fake)
                 cfg = {"TECH_NEWS_EXCLUDE": "horoscope", "TECH_NEWS_QUIET_HOURS": ""}
                 fresh, total = bot.collect_tech_news(cfg)
                 self.assertEqual(total, 4)
@@ -1224,11 +1228,11 @@ class TestFullStackV19(unittest.TestCase):
 
                 digest = bot.technews_run(cfg)
                 self.assertIn("Agentic AI news", digest)
-                self.assertTrue(os.path.exists(bot.TECH_NEWS_STATE_PATH))
+                self.assertTrue(os.path.exists(bot.vickyhome_news.TECH_NEWS_STATE_PATH))
                 self.assertEqual(bot.technews_run(cfg), "")  # nothing new on the second run
 
                 bot.save_news_settings({"enabled": False})
-                bot.fetch_tech_news_items = lambda feeds=None: [
+                bot.vickyhome_news.fetch_tech_news_items = lambda feeds=None: [
                     {"title": "Fresh item", "link": "https://example.com/f", "published": "", "label": "AI"}
                 ]
                 self.assertEqual(bot.technews_run(cfg), "")  # /technews off disables pushes
@@ -1240,10 +1244,10 @@ class TestFullStackV19(unittest.TestCase):
                 self.assertIn("Fresh item", bot.technews_run(cfg_q, force=True))
             finally:
                 (
-                    bot.TECH_NEWS_STATE_PATH,
-                    bot.TECH_NEWS_SETTINGS_PATH,
-                    bot.TECH_NEWS_CONFIG_PATH,
-                    bot.fetch_tech_news_items,
+                    bot.vickyhome_news.TECH_NEWS_STATE_PATH,
+                    bot.vickyhome_news.TECH_NEWS_SETTINGS_PATH,
+                    bot.vickyhome_news.TECH_NEWS_CONFIG_PATH,
+                    bot.vickyhome_news.fetch_tech_news_items,
                 ) = orig
 
     def test_technews_quiet_hours_boundaries_and_seen_cap(self):
@@ -1255,25 +1259,25 @@ class TestFullStackV19(unittest.TestCase):
         self.assertFalse(self.bot.is_in_schedule(7 * 60, start, end))
 
         with tempfile.TemporaryDirectory() as td:
-            orig = self.bot.TECH_NEWS_STATE_PATH
+            orig = self.bot.vickyhome_news.TECH_NEWS_STATE_PATH
             try:
-                self.bot.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
+                self.bot.vickyhome_news.TECH_NEWS_STATE_PATH = os.path.join(td, "seen.json")
                 # save caps the store to the newest TECH_NEWS_MAX_SEEN entries
                 self.bot.save_news_seen({f"k{i}": 1000.0 + i for i in range(self.bot.TECH_NEWS_MAX_SEEN + 100)})
-                with open(self.bot.TECH_NEWS_STATE_PATH, encoding="utf-8") as f:
+                with open(self.bot.vickyhome_news.TECH_NEWS_STATE_PATH, encoding="utf-8") as f:
                     saved = json.load(f)
                 self.assertEqual(len(saved), self.bot.TECH_NEWS_MAX_SEEN)
                 # load drops entries older than the 30-day window
                 now = self.bot.time.time()
-                with open(self.bot.TECH_NEWS_STATE_PATH, "w", encoding="utf-8") as f:
+                with open(self.bot.vickyhome_news.TECH_NEWS_STATE_PATH, "w", encoding="utf-8") as f:
                     json.dump({"old": now - 40 * 86400, "fresh": now}, f)
                 self.assertEqual(list(self.bot.load_news_seen()), ["fresh"])
             finally:
-                self.bot.TECH_NEWS_STATE_PATH = orig
+                self.bot.vickyhome_news.TECH_NEWS_STATE_PATH = orig
 
     def test_parallel_feed_fetch(self):
         bot = self.bot
-        orig_get = bot._http_get_text
+        orig_get = bot.vickyhome_news._http_get_text
         seen = []
 
         def fake_get(url, timeout=15):
@@ -1289,14 +1293,14 @@ class TestFullStackV19(unittest.TestCase):
             )
 
         try:
-            bot._http_get_text = fake_get
+            bot.vickyhome_news._http_get_text = fake_get
             feeds = [{"label": f"F{i}", "url": f"https://example.com/{i}"} for i in range(6)]
             feeds.append({"label": "BAD", "url": "https://example.com/bad"})
             started = time.time()
-            items = bot.fetch_tech_news_items(feeds)
+            items = bot.vickyhome_news.fetch_tech_news_items(feeds)
             elapsed = time.time() - started
         finally:
-            bot._http_get_text = orig_get
+            bot.vickyhome_news._http_get_text = orig_get
         # Every feed is attempted (the failing one is isolated) and yields its items
         self.assertEqual(len(seen), 7)
         self.assertEqual(len(items), 6)
@@ -1331,7 +1335,7 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("1,234", msg)
 
         # RSS failure falls back to the GitHub search API
-        orig = bot._http_get_text
+        orig = bot.vickyhome_news._http_get_text
         calls = []
 
         def fake_get(url, timeout=15):
@@ -1344,10 +1348,10 @@ class TestFullStackV19(unittest.TestCase):
             }]})
 
         try:
-            bot._http_get_text = fake_get
+            bot.vickyhome_news._http_get_text = fake_get
             repos, err = bot.fetch_trending_repos()
         finally:
-            bot._http_get_text = orig
+            bot.vickyhome_news._http_get_text = orig
         self.assertIsNone(err)
         self.assertEqual(repos[0]["name"], "fallback/repo")
         self.assertTrue(any("api.github.com" in u for u in calls))
@@ -1373,6 +1377,26 @@ class TestFullStackV19(unittest.TestCase):
         # Fixed mode keeps the old behavior
         self.assertFalse(bot._clip_should_stop(now_ts=100, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600, fixed_end_ts=110))
         self.assertTrue(bot._clip_should_stop(now_ts=110, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600, fixed_end_ts=110))
+
+        # Camera mode probe cache: written once, read back fresh, ignored when stale
+        with tempfile.TemporaryDirectory() as td:
+            orig = bot.CAMERA_PROBE_CACHE_PATH
+            orig_mem = dict(bot._CAMERA_CAPS_CACHE)
+            try:
+                bot.CAMERA_PROBE_CACHE_PATH = os.path.join(td, "camera_modes.json")
+                bot._CAMERA_CAPS_CACHE.clear()
+                self.assertIsNone(bot._probe_cache_read("/dev/video0"))
+                bot._probe_cache_write("/dev/video0", [(1280, 720), (640, 480)])
+                bot._CAMERA_CAPS_CACHE.clear()
+                self.assertEqual(bot.probe_camera_capabilities("/dev/video0"), [(1280, 720), (640, 480)])
+                # Stale entry (older than the TTL) is ignored
+                with open(bot.CAMERA_PROBE_CACHE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"/dev/video9": {"modes": [[640, 480]], "ts": 0}}, f)
+                self.assertIsNone(bot._probe_cache_read("/dev/video9"))
+            finally:
+                bot.CAMERA_PROBE_CACHE_PATH = orig
+                bot._CAMERA_CAPS_CACHE.clear()
+                bot._CAMERA_CAPS_CACHE.update(orig_mem)
 
         # Segment captions
         self.assertIn("part 2", bot._clip_caption_part("Security Clip", 2, 121.4))
@@ -1406,9 +1430,9 @@ class TestFullStackV19(unittest.TestCase):
     def test_technews_feed_config_validation(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_file = Path(td) / "feeds.json"
-            orig = self.bot.TECH_NEWS_CONFIG_PATH
+            orig = self.bot.vickyhome_news.TECH_NEWS_CONFIG_PATH
             try:
-                self.bot.TECH_NEWS_CONFIG_PATH = str(cfg_file)
+                self.bot.vickyhome_news.TECH_NEWS_CONFIG_PATH = str(cfg_file)
                 cfg_file.write_text(json.dumps({"feeds": [
                     {"label": "GOOD", "url": "https://example.com/rss"},
                     {"label": "DISABLED", "url": "https://example.com/x", "enabled": False},
@@ -1424,7 +1448,7 @@ class TestFullStackV19(unittest.TestCase):
                 cfg_file.write_text("{not json", encoding="utf-8")
                 self.assertEqual(len(self.bot.load_tech_news_feeds()), len(self.bot.DEFAULT_TECH_NEWS_FEEDS))
             finally:
-                self.bot.TECH_NEWS_CONFIG_PATH = orig
+                self.bot.vickyhome_news.TECH_NEWS_CONFIG_PATH = orig
 
     def test_telegram_security_schedule_and_auth_helpers(self):
         sched = self.bot.parse_security_schedule("23:00-06:00")

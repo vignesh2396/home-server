@@ -179,9 +179,17 @@ State: dashboard 6.2k lines, bot 3.9k, cinema 2.6k (archived), tests 1.3k.
 | 9 | P2 | **Full-profile E2E** (`--profile full`) on a spare machine/container | proves the archived path | install log |
 
 Done so far: **#1 parallel feed fetching** (`fetch_tech_news_items` uses a 4-worker
-ThreadPoolExecutor, failing feeds isolated, per-feed timeouts kept) and **#2 weekly config backup
+ThreadPoolExecutor, failing feeds isolated, per-feed timeouts kept), **#2 weekly config backup
 timer** (`vickyhome-backup.timer`, Sunday 03:30, runs `backup_configs.sh` which now auto-detects the
-login user when started without `SUDO_USER`).
+login user when started without `SUDO_USER`), **#3 persisted camera probe cache**
+(`/var/lib/vickyhome-tgbot/camera_modes.json`, 24 h TTL), **#5 bot news module**
+(`telegram-bot/vickyhome_news.py` owns the digest/trending helpers; the bot keeps the commands and
+imports it), **#8 docs** (`docs/SECRETS.md` rotation checklist + `docs/CONFIG_KEYS.md`) and a
+targeted **#9 full-profile check** in WSL (apt simulation for Samba/Cockpit, real FileBrowser on
+:8080 then removed, Cinema :8096, photos-slide snippet). A complete `--profile full` run still
+needs a spare machine.
+Still open: **#4** re-encode oversized video parts, **#6 PWA push notifications** (needs HTTPS +
+pywebpush), **#7 Security slide** (conflicts with the 3-slide trim - would ship disabled).
 
 ### K. Long-term (unchanged plus new)
 

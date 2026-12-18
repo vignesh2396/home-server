@@ -447,6 +447,7 @@ homeserver_2026/
 │   └── dashboard_config.example.json # Dashboard config template
 ├── telegram-bot/
 │   ├── vickyhome-telegram-bot.py     # Hardened bot + webcam security + AI + dashboard control
+│   ├── vickyhome_news.py            # Tech-news digest + GitHub trending helpers
 │   └── vickyhome-auth-alert.py       # SSH/sudo intrusion alert daemon
 ├── config/
 │   ├── vickyhome-tgbot.conf.example        # Bot config template
