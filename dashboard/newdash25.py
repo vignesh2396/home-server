@@ -6658,9 +6658,6 @@ class DashboardApp:
         self.lbl_weather_feels.config(fg=fg_sub)
         self.lbl_weather_extras.config(fg=fg_sub)
 
-        self.lbl_event_title.config(fg=fg)
-        self.lbl_event_sub.config(fg=fg_sub)
-
         for lbl_d, lbl_t in getattr(self, "daily_labels", []):
             lbl_d.config(fg=fg)
             lbl_t.config(fg=accent)
