@@ -124,7 +124,7 @@ DEFAULT_CONFIG = {
     "temperature_unit": "C",
     "theme": "auto",
     "weather_accent": True,
-    "pages_enabled": ["main", "weather", "system", "sky", "flight"],
+    "pages_enabled": ["main", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
     "thought_categories": ["motivation", "discipline", "learning", "technology", "life", "tamil"],
@@ -213,7 +213,7 @@ DEFAULT_CONFIG = {
 CONFIG_LOCK = threading.Lock()
 EVENTS_LOCK = threading.Lock()
 VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos")
-LEAN_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight")
+LEAN_PAGE_KEYS = ("main", "sky", "flight")
 
 
 PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
@@ -3385,11 +3385,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     </div>
 
     <div class="card">
-      <h2>24h Resources <span id="mgLbl" style="color:#64748B;font-size:0.72rem;">CPU · RAM · DISK</span></h2>
-      <canvas id="mgCanvas" style="width:100%;height:120px;background:#050912;border-radius:10px;border:1px solid #1E293B;display:block;"></canvas>
-    </div>
-
-    <div class="card">
       <h2>Slide Switcher <span id="rotState" style="color:#FBBF24;font-size:0.72rem;"></span></h2>
       <div class="page-grid">
         {slide_btns}
@@ -3399,48 +3394,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button id="btnPlay" class="btn-green" onclick="setRotationPaused(false)">&#9654; Play</button>
         <button id="btnPause" class="btn-amber" onclick="setRotationPaused(true)">&#10074;&#10074; Pause</button>
         <button class="btn-muted" onclick="stepPage(1)">Next &gt;</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Banner Message</h2>
-      <input type="text" id="msgText" placeholder="e.g. Dinner is ready!" />
-      <div class="btn-row" style="margin-top:8px;">
-        <select id="msgPrio">
-          <option value="info" selected>Info</option>
-          <option value="warn">Warning</option>
-          <option value="urgent">Urgent</option>
-        </select>
-        <select id="msgDur">
-          <option value="30">30 sec</option>
-          <option value="60" selected>1 min</option>
-          <option value="300">5 mins</option>
-          <option value="900">15 mins</option>
-        </select>
-        <button onclick="sendMsg()">Show</button>
-        <button class="btn-muted" onclick="clearMsg()">Clear</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Display, Theme &amp; Brightness <span id="briLbl" style="color:#38BDF8;">100%</span></h2>
-      <div class="range-wrap">
-        <span style="font-size:0.8rem;color:#94A3B8;">20%</span>
-        <input type="range" id="briSlider" min="20" max="100" step="5" value="100" oninput="document.getElementById('briLbl').textContent=this.value+'%'" onchange="setBrightness(this.value/100)" />
-        <span style="font-size:0.8rem;color:#94A3B8;">100%</span>
-      </div>
-      <div class="btn-row" style="margin-top:10px;">
-        <button class="btn-muted" onclick="setTheme('auto')">Auto</button>
-        <button class="btn-muted" onclick="setTheme('day')">Day</button>
-        <button class="btn-muted" onclick="setTheme('evening')">Evening</button>
-        <button class="btn-muted" onclick="setTheme('night')">Night</button>
-        <button class="btn-muted" onclick="setTheme('oled')">OLED</button>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button class="btn-muted" onclick="toggleTimeFmt()">12h / 24h</button>
-        <button id="btnSleep" class="btn-muted" onclick="toggleNightSleep()">Night Clock</button>
-        <button class="btn-green" onclick="toggleMap()">Flight Map</button>
-        <button class="btn-amber" onclick="toggleSky()">Sky Dome</button>
       </div>
     </div>
 
@@ -3457,22 +3410,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button class="btn-muted" onclick="setCelebration('tricolor')">Tricolor</button>
         <button class="btn-muted" onclick="setCelebration('birthday')">Birthday</button>
         <button class="btn-red" onclick="setCelebration('off')">Off</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Countdown Timer <span id="tmrLbl" style="color:#FBBF24;"></span></h2>
-      <div class="btn-row">
-        <button onclick="setTimer(60)">1m</button>
-        <button onclick="setTimer(300)">5m</button>
-        <button onclick="setTimer(600)">10m</button>
-        <button onclick="setTimer(900)">15m</button>
-        <button onclick="setTimer(1800)">30m</button>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <input type="number" id="customMin" min="1" max="180" placeholder="Custom mins" />
-        <button onclick="setCustomTimer()">Start</button>
-        <button class="btn-red" onclick="cancelTimer()">Cancel</button>
       </div>
     </div>
 
@@ -3516,7 +3453,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
       <h2>Live Dashboard Settings</h2>
       <div class="field-row"><label>Location Name</label><input type="text" id="cfgLoc" /></div>
       <div class="field-row"><label>Temperature Unit</label><select id="cfgUnit"><option value="C">Celsius (C)</option><option value="F">Fahrenheit (F)</option></select></div>
-      <div class="field-row"><label>Theme Mode</label><select id="cfgTheme"><option value="auto">Auto</option><option value="day">Day</option><option value="evening">Evening</option><option value="night">Night</option><option value="oled">OLED</option></select></div>
       <div class="field-row"><label>Main Slide Cycle (sec)</label><input type="number" id="cfgCycle" min="15" max="3600" /></div>
       <div class="field-row"><label>Extra Slide Duration (sec)</label><input type="number" id="cfgExtra" min="5" max="300" /></div>
       <div class="field-row"><label>Photo Interval (sec)</label><input type="number" id="cfgPhoto" min="4" max="600" /></div>
@@ -3573,31 +3509,12 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     if (name === "alerts") loadLogs();
     if (name === "cfg") loadConfig();
   }}
-  function sendMsg() {{
-    const val = document.getElementById("msgText").value.trim();
-    const dur = parseInt(document.getElementById("msgDur").value || "60", 10);
-    const prio = document.getElementById("msgPrio").value || "info";
-    if (val) postApi("message", {{text: val, duration: dur, priority: prio}});
-  }}
-  function clearMsg() {{ postApi("message/clear", {{}}); }}
   function setPage(n) {{ postApi("page", {{page: n}}); }}
   function stepPage(d) {{ postApi("page/step", {{delta: d}}); }}
   function skipPhoto() {{ postApi("photo/skip", {{}}); }}
   function togglePause() {{ postApi("rotate/toggle", {{}}); }}
   function setRotationPaused(want) {{ postApi("rotate/set", {{paused: !!want}}); }}
-  function toggleMap() {{ postApi("flights/toggle", {{}}); }}
-  function toggleSky() {{ postApi("sky/toggle", {{}}); }}
-  function toggleTimeFmt() {{ postApi("time_format", {{}}); }}
-  function toggleNightSleep() {{ postApi("night_sleep", {{}}); }}
-  function setTheme(t) {{ postApi("theme", {{theme: t}}); }}
   function setCelebration(m) {{ postApi("celebration", {{mode: m}}); }}
-  function setTimer(secs) {{ postApi("timer", {{seconds: secs}}); }}
-  function setCustomTimer() {{
-    const m = parseInt(document.getElementById("customMin").value || "0", 10);
-    if (m > 0) setTimer(m * 60);
-  }}
-  function cancelTimer() {{ postApi("timer/cancel", {{}}); }}
-  function setBrightness(b) {{ postApi("brightness", {{level: b}}); }}
 
   function loadEvents() {{
     fetch(apiUrl("events")).then(r => r.json()).then(d => {{
@@ -3652,7 +3569,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
       const sl = c.slideshow || {{}};
       document.getElementById("cfgLoc").value = c.location_name || "";
       document.getElementById("cfgUnit").value = c.temperature_unit || "C";
-      document.getElementById("cfgTheme").value = c.theme || "auto";
       document.getElementById("cfgCycle").value = c.page_cycle_seconds || 180;
       document.getElementById("cfgExtra").value = c.extra_page_display_seconds || 15;
       document.getElementById("cfgPhoto").value = sl.interval_seconds || 15;
@@ -3666,7 +3582,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     const payload = {{
       location_name: document.getElementById("cfgLoc").value.trim(),
       temperature_unit: document.getElementById("cfgUnit").value,
-      theme: document.getElementById("cfgTheme").value,
       page_cycle_seconds: parseInt(document.getElementById("cfgCycle").value || "180", 10),
       extra_page_display_seconds: parseInt(document.getElementById("cfgExtra").value || "15", 10),
       time_format_24h: document.getElementById("cfg24h").checked,
@@ -3719,19 +3634,8 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         document.getElementById("rotState").textContent = d.rotation_paused ? "PAUSED" : "PLAYING";
         document.getElementById("btnPlay").style.opacity = d.rotation_paused ? "1" : "0.65";
         document.getElementById("btnPause").style.opacity = d.rotation_paused ? "0.65" : "1";
-        document.getElementById("btnSleep").textContent = d.night_sleep ? "Wake Screen" : "Night Clock";
         const celEl = document.getElementById("celLbl");
         if (celEl) celEl.textContent = (d.active_celebration || d.celebration_mode || "auto").toUpperCase();
-        const briPct = Math.round((d.brightness || 1.0) * 100);
-        document.getElementById("briSlider").value = briPct;
-        document.getElementById("briLbl").textContent = briPct + "%";
-        if (d.timer_remaining !== null && d.timer_remaining !== undefined) {{
-          const mm = Math.floor(d.timer_remaining / 60);
-          const ss = d.timer_remaining % 60;
-          document.getElementById("tmrLbl").textContent = String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0");
-        }} else {{
-          document.getElementById("tmrLbl").textContent = "";
-        }}
 
         const row = document.getElementById("svcRow");
         const svcs = s.services || {{}};
@@ -3757,46 +3661,6 @@ document.getElementById('pvImg').onload = function() {{
 }};
 setInterval(refreshPreview, 5000);
 refreshPreview();
-
-// 24h resource graph (CPU / RAM / DISK) from /api/metrics/history
-function drawMetricsGraph(samples) {{
-  const cv = document.getElementById('mgCanvas');
-  const dpr = window.devicePixelRatio || 1;
-  const W = cv.width = Math.max(1, cv.clientWidth) * dpr;
-  const H = cv.height = 120 * dpr;
-  const ctx = cv.getContext('2d');
-  ctx.clearRect(0, 0, W, H);
-  ctx.strokeStyle = '#1E293B';
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i++) {{
-    const y = H * i / 4;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-  }}
-  if (!samples || samples.length < 2) return;
-  const series = [['cpu', '#38BDF8'], ['ram', '#34D399'], ['disk', '#F59E0B']];
-  for (const [key, color] of series) {{
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2 * dpr;
-    ctx.beginPath();
-    samples.forEach((s, i) => {{
-      const x = W * i / (samples.length - 1);
-      const y = H - (Math.min(100, Math.max(0, s[key] || 0)) / 100) * H;
-      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-    }});
-    ctx.stroke();
-  }}
-}}
-async function refreshMetricsGraph() {{
-  try {{
-    const r = await fetch('/api/metrics/history?hours=24&token=' + encodeURIComponent(token));
-    const d = await r.json();
-    drawMetricsGraph(d.samples || []);
-    document.getElementById('mgLbl').textContent =
-      (d.samples || []).length + ' samples · CPU · RAM · DISK';
-  }} catch (e) {{}}
-}}
-setInterval(refreshMetricsGraph, 60000);
-refreshMetricsGraph();
 </script>
 </body>
 </html>

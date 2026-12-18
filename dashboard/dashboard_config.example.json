@@ -8,8 +8,6 @@
   "weather_accent": true,
   "pages_enabled": [
     "main",
-    "weather",
-    "system",
     "sky",
     "flight"
   ],

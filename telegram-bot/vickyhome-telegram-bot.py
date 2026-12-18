@@ -1649,11 +1649,8 @@ def cmd_help(_cfg):
 
 SLIDE_ALIASES = {
     "1": 0, "main": 0, "home": 0, "clock": 0,
-    "2": 1, "weather": 1, "forecast": 1,
-    "3": 2, "system": 2, "sys": 2, "health": 2,
-    "4": 3, "money": 3, "quotes": 3, "fx": 3,
-    "5": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
-    "6": 5, "flight": 5, "flights": 5, "radar": 5,
+    "2": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
+    "3": 5, "flight": 5, "flights": 5, "radar": 5,
 }
 
 
@@ -1780,7 +1777,7 @@ def cmd_pause(cfg):
 def cmd_slide(cfg, arg):
     tok = (arg or "").strip().lower()
     if not tok:
-        return "Usage: /slide <1-6 | main | weather | system | money | sky | flight | next | prev | play | pause>"
+        return "Usage: /slide <1-3 | main | sky | flight | next | prev | play | pause>"
     if tok in ("next", "prev", "previous"):
         delta = 1 if tok == "next" else -1
         res, err = dash_api(cfg, "/api/page/step", method="POST", payload={"delta": delta})
@@ -1799,7 +1796,7 @@ def cmd_slide(cfg, arg):
         if isinstance(res, dict) and res.get("error"):
             return res["error"]
         return res.get("status", "Switched slide") if isinstance(res, dict) else "Switched slide"
-    return "Unknown slide. Use 1-6, main, weather, system, money, sky, flight, next, prev, play, or pause."
+    return "Unknown slide. Use 1-3, main, sky, flight, next, prev, play, or pause."
 
 
 def cmd_radar(cfg, arg):
@@ -1974,13 +1971,11 @@ def build_dash_keyboard():
             ],
             [
                 {"text": "Main", "callback_data": "dash:p0"},
-                {"text": "Weather", "callback_data": "dash:p1"},
-                {"text": "System", "callback_data": "dash:p2"},
                 {"text": "Sky", "callback_data": "dash:p4"},
-            ],
-            [
                 {"text": "Radar", "callback_data": "dash:p5"},
                 {"text": "Night Clock", "callback_data": "dash:night"},
+            ],
+            [
                 {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
             ],
             [

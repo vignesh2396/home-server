@@ -629,14 +629,17 @@ class TestFullStackV19(unittest.TestCase):
             self.assertNotIn(archived, html_s)
         self.assertIn("setRotationPaused(false)", html_s)
         self.assertIn("setRotationPaused(true)", html_s)
-        # Slide switcher only lists enabled slides (Money disabled, Photos archived)
+        # Slide switcher only lists enabled slides (Main, Sky Dome, Flight Radar)
         self.assertIn("1. Main", html_s)
         self.assertIn("Sky Dome", html_s)
-        self.assertNotIn('id="pg3"', html_s)
-        self.assertNotIn('id="pg6"', html_s)
+        for gone_page in (1, 2, 3, 6):
+            self.assertNotIn(f'id="pg{gone_page}"', html_s)
         # Live wall preview card is present
         self.assertIn('id="pvImg"', html_s)
         self.assertIn("/api/preview", html_s)
+        # Removed remote cards stay removed
+        for gone_card in ("mgCanvas", "Banner Message", "Countdown Timer", "briSlider", "Display, Theme"):
+            self.assertNotIn(gone_card, html_s)
 
         _, _, r_pause = self._req("/api/rotate/set", method="POST", body={"paused": True})
         self.assertIn("paused", json.loads(r_pause.decode("utf-8"))["status"].lower())
@@ -662,11 +665,11 @@ class TestFullStackV19(unittest.TestCase):
 
     def test_slide_api_updates_status_immediately_for_bot_panel(self):
         # Lean profile: switching slides reflects immediately in /api/status (no async lag)
-        _, _, res = self._req("/api/page", method="POST", body={"page": 2})
-        self.assertIn("Switched to slide 3", json.loads(res.decode("utf-8"))["status"])
+        _, _, res = self._req("/api/page", method="POST", body={"page": 4})
+        self.assertIn("Switched to slide 5", json.loads(res.decode("utf-8"))["status"])
         _, _, st_b = self._req("/api/status")
         st = json.loads(st_b.decode("utf-8"))
-        self.assertEqual((st["active_page"], st["active_page_name"]), (2, "System"))
+        self.assertEqual((st["active_page"], st["active_page_name"]), (4, "Sky Dome"))
 
         # Next from the last enabled slide wraps to Main, never to a disabled slide
         self._req("/api/page", method="POST", body={"page": 5})
@@ -676,15 +679,15 @@ class TestFullStackV19(unittest.TestCase):
         st = json.loads(st_b.decode("utf-8"))
         self.assertEqual((st["active_page"], st["active_page_name"]), (0, "Main"))
 
-        # Disabled slides are rejected (Money is removed from the lean profile,
-        # Server Photos is archived) instead of being silently shown
-        for disabled in (3, 6):
+        # Disabled slides are rejected (Weather/System/Money/Photos are not part
+        # of this wall any more) instead of being silently shown
+        for disabled in (1, 2, 3, 6):
             _, _, dis_b = self._req("/api/page", method="POST", body={"page": disabled})
             self.assertIn("disabled", json.loads(dis_b.decode("utf-8"))["error"])
         self._req("/api/page", method="POST", body={"page": 0})
 
         # Enabled slide order respects pages_enabled
-        self.assertEqual(self.dash.enabled_page_indices(), [0, 1, 2, 4, 5])
+        self.assertEqual(self.dash.enabled_page_indices(), [0, 4, 5])
         self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": ["main", "sky"]}), [0, 4])
         self.assertEqual(self.dash.enabled_page_indices({"pages_enabled": []}), [0])
 
@@ -712,16 +715,16 @@ class TestFullStackV19(unittest.TestCase):
                 "id": "cb1",
                 "from": {"id": 123, "is_bot": False},
                 "message": {"message_id": 77, "chat": {"id": 123, "type": "private"}},
-                "data": "dash:p1",
+                "data": "dash:p4",
             }
             self.bot.handle_callback_query(bot_cfg, "TOKEN", "123", cbq)
         finally:
             self.bot.answer_callback = orig_ans
             self.bot.edit_message = orig_edit
             self._req("/api/page", method="POST", body={"page": 0})
-        self.assertEqual(toasts, ["Switched to slide 2"])
+        self.assertEqual(toasts, ["Switched to slide 5"])
         self.assertEqual(len(edits), 1)
-        self.assertIn("Slide: Weather", edits[0])
+        self.assertIn("Slide: Sky Dome", edits[0])
 
         # editMessageText "message is not modified" must be swallowed, not logged as an error
         orig_api = self.bot.tg_api
@@ -936,10 +939,11 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("playing", self.bot.cmd_play(bot_cfg).lower())
         self.assertIn("paused", self.bot.cmd_slide(bot_cfg, "pause").lower())
         self.assertIn("playing", self.bot.cmd_slide(bot_cfg, "play").lower())
-        self.assertIn("Switched to slide 3", self.bot.cmd_slide(bot_cfg, "system"))
-        # Lean profile: archived Server Photos slide is not reachable through the bot
-        self.assertIn("Unknown slide", self.bot.cmd_slide(bot_cfg, "photos"))
-        self.assertIn("1-6", self.bot.cmd_slide(bot_cfg, ""))
+        self.assertIn("Switched to slide 5", self.bot.cmd_slide(bot_cfg, "sky"))
+        # Slides outside the wall (system/money/photos/...) are not reachable through the bot
+        for gone in ("system", "money", "photos", "weather"):
+            self.assertIn("Unknown slide", self.bot.cmd_slide(bot_cfg, gone))
+        self.assertIn("1-3", self.bot.cmd_slide(bot_cfg, ""))
         self.assertIn("Theme set to OLED", self.bot.cmd_theme(bot_cfg, "oled"))
         self.assertIn("Banner displayed", self.bot.cmd_banner(bot_cfg, "!Movie starting"))
         self.assertIn("Brightness set to 65%", self.bot.cmd_brightness(bot_cfg, "65"))

@@ -31,14 +31,12 @@ This branch (`dev/lean-profile`) ships the **lean profile**: only the core featu
 | **Tailscale VPN** | Secure access to your server from anywhere, no router port-forwarding |
 | **UFW Firewall** | Locked down to only the ports the suite needs |
 
-### Wall Dashboard (X11 fullscreen, 5 slides)
+### Wall Dashboard (X11 fullscreen, 3 slides)
 | Slide | What it shows |
 | :---: | :--- |
 | **1. Main** | Clock, live weather + icon, unified upcoming list (events · festivals · reminders), thought of the day, online photo, news ticker |
-| **2. Weather** | 12-hour forecast & rain-chance chart, 5-day outlook, sunrise/sunset, moon phase, AQI |
-| **3. System Health** | CPU/RAM/disk gauges (auto-detected hardware: CPU model, cores, OS, kernel, total/available RAM), load, bandwidth, pings, service chips, security-cam status, AdGuard stats, 0-100 health score |
-| **4. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
-| **5. Flight Radar** | Overhead radar around home (5/10/25/50/100 km, `[+/-]` zoom); auto-pops up when a plane is nearby; `[M]` toggles the route map |
+| **2. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
+| **3. Flight Radar** | Overhead radar around home (5/10/25/50/100 km, `[+/-]` zoom); auto-pops up when a plane is nearby; `[M]` toggles the route map |
 
 Plus: **news ticker**, **themes & night mode**, **festival celebration engine** (fireworks, snow, diya sparks...), **Phone Remote PWA** (`:8765`) and the **dashboard control API**.
 
@@ -124,7 +122,7 @@ The 8 installer steps are:
 1. Base system & Python packages (tk, PIL, OpenCV, ffmpeg, fswebcam, v4l-utils...)
 2. AdGuard Home
 3. Tailscale
-4. Wall dashboard (5 slides) + X11 autostart entry
+4. Wall dashboard (3 slides) + X11 autostart entry
 5. Telegram bot + security camera + SSH/sudo alerts + webcam udev fix
 6. AI auto-healer
 7. Health watchdog + config backup
@@ -198,7 +196,7 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 
 | Key | Action |
 | :--- | :--- |
-| `←` / `→` or `1-6` | Previous / next / jump to slide |
+| `←` / `→` or `1-3` | Previous / next / jump to slide |
 | `Space` | Pause/resume auto-rotation |
 | `S` | Jump to Sky Dome (on it: `1-3` picks ISS passes) |
 | `M` | Flight Radar / route map |
@@ -214,7 +212,7 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 
 ### Phone Remote
 
-Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (live wall preview thumbnail, slides, play/pause, themes, celebration, brightness, timer...), **Events**, **Alerts**, **Settings**.
+Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (live wall preview thumbnail, slide switcher, play/pause, celebration themes), **Events**, **Alerts**, **Settings**.
 
 ### Telegram commands (send `/help` for the live list)
 
@@ -423,7 +421,7 @@ Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom
 | Service | Port / Protocol | Purpose |
 | :--- | :---: | :--- |
 | AdGuard Home | `53/udp,tcp` & `:8081` (`:3000` first run) | Network-wide DNS ad blocking |
-| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 5-slide wall display + mobile control panel |
+| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 3-slide wall display + mobile control panel |
 | SSH | `22/tcp` | Remote shell (UFW opens this first to avoid lockout) |
 | Tailscale VPN | `tailscale0` interface | Encrypted remote access from anywhere |
 | UFW Firewall | - | Only the ports above are opened |
@@ -440,7 +438,7 @@ homeserver_2026/
 ├── README.md                         # This guide
 ├── requirements.txt                  # Python dependencies
 ├── dashboard/
-│   ├── newdash25.py                  # 5-slide wall dashboard + :8765 Phone Remote/API
+│   ├── newdash25.py                  # 3-slide wall dashboard + :8765 Phone Remote/API
 │   ├── vickyhome_media.py            # Shared gallery sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) + RSS ticker parser
 │   ├── vickyhome_theme.py            # Theme palettes (day/evening/night/OLED + celebration themes)
 │   ├── vickyhome_util.py             # Pure helpers (BMP sanitizer, moon phase, rate formatting, countdowns)
