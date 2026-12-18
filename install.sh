@@ -210,9 +210,11 @@ if ask_yes "[7/8] Install Health Watchdog timer & Config Backup?"; then
     install -m 0755 "${REPO_DIR}/scripts/backup_configs.sh" /usr/local/bin/backup_configs.sh
     install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.service" /etc/systemd/system/vickyhome-watchdog.service
     install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.timer" /etc/systemd/system/vickyhome-watchdog.timer
+    install -m 0644 "${REPO_DIR}/systemd/vickyhome-backup.service" /etc/systemd/system/vickyhome-backup.service
+    install -m 0644 "${REPO_DIR}/systemd/vickyhome-backup.timer" /etc/systemd/system/vickyhome-backup.timer
     systemctl daemon-reload
-    systemctl enable --now vickyhome-watchdog.timer
-    echo "  -> Health Watchdog enabled (runs every 5 mins) & backup_configs.sh installed."
+    systemctl enable --now vickyhome-watchdog.timer vickyhome-backup.timer
+    echo "  -> Health Watchdog enabled (5 min) & weekly config backup timer (Sun 03:30)."
     echo "     Safe updater & optimizers stay in the repo: scripts/update.sh, disk_optimize.sh, optimize_server.sh."
 fi
 

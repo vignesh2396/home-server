@@ -3750,16 +3750,35 @@ def load_tech_news_feeds():
     return out
 
 
+TECH_NEWS_FETCH_WORKERS = 4
+
+
+def _fetch_one_feed(feed):
+    """Fetch and parse a single feed; never raises (errors are logged and isolated)."""
+    try:
+        parsed = parse_feed_xml(_http_get_text(feed["url"]))[:8]
+    except Exception as e:
+        _log_throttled("technews_" + feed["url"], f"[technews fetch error] {feed['url']}: {e}", min_interval=600)
+        return []
+    for it in parsed:
+        it["label"] = feed["label"]
+    return parsed
+
+
 def fetch_tech_news_items(feeds=None):
+    """Fetch all feeds concurrently (per-feed timeouts kept, failing feeds isolated)."""
     feeds = feeds if feeds is not None else load_tech_news_feeds()
+    if not feeds:
+        return []
+    workers = max(1, min(TECH_NEWS_FETCH_WORKERS, len(feeds)))
+    if workers == 1:
+        return _fetch_one_feed(feeds[0])
+    from concurrent.futures import ThreadPoolExecutor
+
     items = []
-    for feed in feeds:
-        try:
-            for it in parse_feed_xml(_http_get_text(feed["url"]))[:8]:
-                it["label"] = feed["label"]
-                items.append(it)
-        except Exception as e:
-            _log_throttled("technews_" + feed["url"], f"[technews fetch error] {feed['url']}: {e}", min_interval=600)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="news-feed") as pool:
+        for chunk in pool.map(_fetch_one_feed, feeds):
+            items.extend(chunk)
     return items
 
 

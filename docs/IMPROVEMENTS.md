@@ -178,6 +178,11 @@ State: dashboard 6.2k lines, bot 3.9k, cinema 2.6k (archived), tests 1.3k.
 | 8 | P2 | **Docs**: `docs/SECRETS.md` rotation checklist; generate one table of every config key from the examples | ops clarity | review |
 | 9 | P2 | **Full-profile E2E** (`--profile full`) on a spare machine/container | proves the archived path | install log |
 
+Done so far: **#1 parallel feed fetching** (`fetch_tech_news_items` uses a 4-worker
+ThreadPoolExecutor, failing feeds isolated, per-feed timeouts kept) and **#2 weekly config backup
+timer** (`vickyhome-backup.timer`, Sunday 03:30, runs `backup_configs.sh` which now auto-detects the
+login user when started without `SUDO_USER`).
+
 ### K. Long-term (unchanged plus new)
 
 Previously listed: multi-node/satellites, MQTT bridge, RTSP camera, local-LLM fallback, plugin

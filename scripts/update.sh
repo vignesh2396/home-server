@@ -110,6 +110,8 @@ for unit in \
     vickyhome-trending.timer \
     vickyhome-watchdog.service \
     vickyhome-watchdog.timer \
+    vickyhome-backup.service \
+    vickyhome-backup.timer \
     vickyhome-ai-healer.service \
     vickyhome-ai-healer.timer; do
     install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"

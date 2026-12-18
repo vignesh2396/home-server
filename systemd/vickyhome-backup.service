@@ -1,0 +1,8 @@
+[Unit]
+Description=Weekly homeserver config backup (private archives in /var/backups)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/backup_configs.sh
+Nice=10

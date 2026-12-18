@@ -394,7 +394,7 @@ On a real laptop this is unnecessary - the webcam is detected directly.
 | Watchdog status | `systemctl status vickyhome-watchdog.timer` and `/var/log/vickyhome-watchdog.log` |
 | AI healer status | `systemctl status vickyhome-ai-healer.timer`, or Telegram `/heal report` |
 
-Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00, the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`) and the **GitHub Trending digest** every Sunday at 09:00.
+Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00, the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`), the **GitHub Trending digest** every Sunday at 09:00 and the **weekly config backup** every Sunday at 03:30 (`vickyhome-backup.timer`).
 
 Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom URL), and `/etc/vickyhome-tgbot.conf` for `TECH_NEWS_MAX_PER_RUN`, `TECH_NEWS_MAX_PER_FEED`, `TECH_NEWS_MAX_AGE_HOURS`, `TECH_NEWS_QUIET_HOURS`, `TECH_NEWS_INCLUDE` / `TECH_NEWS_EXCLUDE`. In Telegram: `/technews` (latest now), `/technews feeds` (list sources), `/technews on|off` (toggle the hourly push). Preview without sending: `sudo -u vickybot python3 /usr/local/bin/vickyhome-telegram-bot.py --send-technews --dry-run`.
 

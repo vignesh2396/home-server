@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly homeserver config backup Timer (Sunday 03:30)
+
+[Timer]
+OnCalendar=Sun 03:30
+AccuracySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

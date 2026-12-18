@@ -11,6 +11,7 @@ import py_compile
 import shutil
 import tempfile
 import threading
+import time
 import types
 import unittest
 import urllib.error
@@ -1269,6 +1270,39 @@ class TestFullStackV19(unittest.TestCase):
                 self.assertEqual(list(self.bot.load_news_seen()), ["fresh"])
             finally:
                 self.bot.TECH_NEWS_STATE_PATH = orig
+
+    def test_parallel_feed_fetch(self):
+        bot = self.bot
+        orig_get = bot._http_get_text
+        seen = []
+
+        def fake_get(url, timeout=15):
+            seen.append(url)
+            time.sleep(0.2)  # 7 feeds sequential would need >= 1.4 s
+            if "bad" in url:
+                raise RuntimeError("feed down")
+            n = url.rsplit("/", 1)[-1]
+            return (
+                '<rss version="2.0"><channel><item>'
+                f'<title>Story {n}</title><link>https://example.com/{n}</link>'
+                "</item></channel></rss>"
+            )
+
+        try:
+            bot._http_get_text = fake_get
+            feeds = [{"label": f"F{i}", "url": f"https://example.com/{i}"} for i in range(6)]
+            feeds.append({"label": "BAD", "url": "https://example.com/bad"})
+            started = time.time()
+            items = bot.fetch_tech_news_items(feeds)
+            elapsed = time.time() - started
+        finally:
+            bot._http_get_text = orig_get
+        # Every feed is attempted (the failing one is isolated) and yields its items
+        self.assertEqual(len(seen), 7)
+        self.assertEqual(len(items), 6)
+        self.assertEqual({i["label"] for i in items}, {f"F{i}" for i in range(6)})
+        # Concurrent fetching: well under the sequential time
+        self.assertLess(elapsed, 1.3)
 
     def test_trending_digest(self):
         bot = self.bot

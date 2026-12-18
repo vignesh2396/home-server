@@ -24,7 +24,12 @@ for arg in "$@"; do
     esac
 done
 
-TARGET_USER="${POS_USER:-${SUDO_USER:-vicky}}"
+TARGET_USER="${POS_USER:-${SUDO_USER:-}}"
+if [ -z "$TARGET_USER" ]; then
+    # Run from systemd (no SUDO_USER): use the first regular login user.
+    TARGET_USER="$(awk -F: '$3 >= 1000 && $3 < 65534 {print $1; exit}' /etc/passwd)"
+fi
+TARGET_USER="${TARGET_USER:-vicky}"
 TARGET_HOME="$(eval echo "~${TARGET_USER}")"
 BACKUP_DIR="/var/backups/homeserver_2026"
 KEEP_COUNT=7
