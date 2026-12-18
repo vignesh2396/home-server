@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+    branches: [main, dev/lean-profile]
+  pull_request:
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies (RSS parser, image library)
+        run: python -m pip install feedparser pillow
+      - name: Run portable test suite
+        run: python tests/test_v30.py
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ruff (critical errors)
+        run: |
+          pip install ruff
+          ruff check .
+      - name: ShellCheck
+        run: shellcheck -S warning install.sh dashboard/*.sh scripts/*.sh
