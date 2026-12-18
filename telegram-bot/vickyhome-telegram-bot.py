@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -172,6 +173,8 @@ def validate_conf(cfg):
             _conf_warn(key, f"unknown key '{key}' in {CONF_PATH} (typo?) - ignored")
     for key in (
         "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+        "SECURITY_MOTION_IDLE_SECONDS", "SECURITY_MAX_CLIP_MINUTES", "SECURITY_SEGMENT_SECONDS",
+        "SECURITY_MIN_FREE_MB",
         "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     ):
         val = cfg.get(key, "")
@@ -739,6 +742,70 @@ def _frame_flat_ratio(frame):
         return 0.0
 
 
+# Known UVC modes tried largest-first when probing a camera's real capabilities.
+CAMERA_MODE_PROBE_SIZES = ((1920, 1080), (1280, 720), (960, 540), (800, 600), (640, 480), (320, 240))
+_CAMERA_CAPS_CACHE = {}
+
+
+def probe_camera_capabilities(device_path):
+    """Return the (w, h) MJPG modes the device really delivers, largest first. Cached per path.
+
+    Each mode is negotiated and a frame is read; modes whose frames are corrupt
+    (truncated USB transfers) are rejected - so the result adapts to both the
+    camera and the transport.
+    """
+    if device_path in _CAMERA_CAPS_CACHE:
+        return _CAMERA_CAPS_CACHE[device_path]
+    modes = []
+    if not _ensure_cv2():
+        _CAMERA_CAPS_CACHE[device_path] = modes
+        return modes
+    cap = None
+    try:
+        cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            for _w, _h in CAMERA_MODE_PROBE_SIZES:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, _w)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, _h)
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    continue
+                if _frame_flat_ratio(fr) >= BAD_FRAME_FLAT_RATIO:
+                    continue
+                modes.append((int(fr.shape[1]), int(fr.shape[0])))
+    except Exception as e:
+        print(f"[camera probe] {e}", file=sys.stderr, flush=True)
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+    modes = sorted(set(modes), reverse=True)
+    _CAMERA_CAPS_CACHE[device_path] = modes
+    return modes
+
+
+def parse_res_spec(spec):
+    """'1280x720' -> (1280, 720); 'auto'/'max'/empty/invalid -> None."""
+    m = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", str(spec or ""))
+    if not m:
+        return None
+    return max(160, int(m.group(1))), max(120, int(m.group(2)))
+
+
+def choose_stream_mode(modes, want_w=0, want_h=0, max_auto_width=1280):
+    """Pick a capture mode: the largest fitting the request, otherwise the auto cap."""
+    if not modes:
+        return (640, 480)
+    if want_w and want_h:
+        fit = [m for m in modes if m[0] <= want_w and m[1] <= want_h]
+        return fit[0] if fit else modes[-1]
+    auto = [m for m in modes if m[0] <= max_auto_width]
+    return auto[0] if auto else modes[-1]
+
+
 def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
     """Grab a JPEG from a V4L2 device via OpenCV/MJPG (robust against partial USB frames).
 
@@ -773,7 +840,7 @@ def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
                 if sc < 0.05:
                     break
             if best is not None and best_score < BAD_FRAME_FLAT_RATIO:
-                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 90])
                 if ok_enc:
                     return buf.tobytes(), None
             last_err = f"corrupt frames at {cap_w}x{cap_h} (flat ratio {best_score:.2f})"
@@ -788,7 +855,7 @@ def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
     return None, last_err
 
 
-def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
+def capture_snapshot(device=None, fallback_device=None, resolution="auto", skip_frames=10):
     if not SNAP_LOCK.acquire(blocking=False):
         return None, "Camera is already busy capturing a photo. Try again in a few seconds."
     try:
@@ -798,6 +865,11 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
         # Preferred path: OpenCV/MJPG (whole frames even on flaky USB links; also used by
         # the security monitor). fswebcam stays as fallback when OpenCV is unavailable.
         width, height = _parse_resolution(resolution)
+        if str(resolution).strip().lower() in ("auto", "max"):
+            # Dynamic: use the highest mode this camera + transport actually delivers
+            modes = probe_camera_capabilities(resolved)
+            if modes:
+                width, height = modes[0]
         cv_jpg, _cv_err = _cv2_capture_jpeg(resolved, width=width, height=height, skip_frames=max(3, skip_frames // 2))
         if cv_jpg:
             return cv_jpg, None
@@ -809,7 +881,7 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
                     "-d",
                     resolved,
                     "-r",
-                    resolution,
+                    f"{width}x{height}",
                     "-S",
                     str(skip_frames),
                     "--no-banner",
@@ -1046,15 +1118,20 @@ def _stamp_security_frame(frame, label_text, bar_color=(24, 34, 52), boxes=None)
 
 
 class _ClipRecorder:
-    """Streams raw BGR frames directly to ffmpeg H.264 MP4 without buffering large arrays."""
+    """Streams raw BGR frames to ffmpeg H.264, optionally split into fixed-length segments.
 
-    def __init__(self, width=640, height=480, fps=6.0):
+    With segment_seconds > 0 ffmpeg's segment muxer writes part_001.mp4, part_002.mp4...
+    while recording continues, so finished parts can be sent as they complete.
+    """
+
+    def __init__(self, width=640, height=480, fps=6.0, segment_seconds=0):
         parent = SECURITY_WORK_DIR if os.path.isdir(SECURITY_WORK_DIR) else None
         self.tmpdir = tempfile.mkdtemp(prefix="secclip_", dir=parent)
-        self.mp4_path = os.path.join(self.tmpdir, "clip.mp4")
         self.fps = float(fps)
         self.width = int(width)
         self.height = int(height)
+        self.segment_seconds = max(0, int(segment_seconds))
+        self.out_pattern = os.path.join(self.tmpdir, "part_%03d.mp4")
         self.frame_count = 0
         self.closed = False
         cmd = [
@@ -1063,9 +1140,17 @@ class _ClipRecorder:
             "-s", f"{self.width}x{self.height}", "-r", f"{self.fps:.2f}",
             "-i", "-",
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "28",
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", self.mp4_path,
+            "-pix_fmt", "yuv420p",
         ]
+        if self.segment_seconds > 0:
+            cmd += ["-f", "segment", "-segment_time", str(self.segment_seconds), "-reset_timestamps", "1"]
+        else:
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(self.out_pattern)
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
+
+    def duration(self):
+        return self.frame_count / self.fps if self.fps > 0 else 0.0
 
     def write_frame(self, frame):
         if self.closed or not self.proc or self.proc.poll() is not None:
@@ -1077,10 +1162,22 @@ class _ClipRecorder:
         except Exception:
             return False
 
+    def take_ready_segments(self):
+        """Finished segment files - the one currently being written is kept back."""
+        try:
+            parts = sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4")))
+        except Exception:
+            return []
+        if self.segment_seconds > 0 and self.proc and self.proc.poll() is None:
+            parts = parts[:-1]
+        return parts
+
     def finish(self):
+        """Stop ffmpeg and return (remaining segment paths, error or None)."""
         if self.closed:
-            return None, "clip already finalized"
+            return [], "clip already finalized"
         self.closed = True
+        err = None
         try:
             if self.proc.stdin:
                 try:
@@ -1092,28 +1189,47 @@ class _ClipRecorder:
                 except Exception:
                     pass
                 self.proc.stdin = None
-            _, err = self.proc.communicate(timeout=25)
-            if self.proc.returncode != 0 or not os.path.exists(self.mp4_path):
-                err_msg = (err or b"").decode("utf-8", "ignore").strip() or f"ffmpeg rc={self.proc.returncode}"
-                return None, err_msg
-            with open(self.mp4_path, "rb") as f:
-                data = f.read()
-            if len(data) < 512:
-                return None, "empty video clip"
-            return data, None
+            _, err_out = self.proc.communicate(timeout=25)
+            if self.proc.returncode != 0:
+                err = (err_out or b"").decode("utf-8", "ignore").strip() or f"ffmpeg rc={self.proc.returncode}"
         except Exception as e:
+            err = str(e)
             try:
                 self.proc.kill()
             except Exception:
                 pass
-            return None, str(e)
-        finally:
-            try:
-                if os.path.exists(self.mp4_path):
-                    os.remove(self.mp4_path)
-                os.rmdir(self.tmpdir)
-            except Exception:
-                pass
+        try:
+            parts = sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4")))
+        except Exception:
+            parts = []
+        return parts, err
+
+    def cleanup(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+
+def _clip_should_stop(now_ts, start_ts, last_motion_ts, idle_sec, max_sec, fixed_end_ts=None):
+    """Pure: decide whether a security recording should stop now."""
+    if fixed_end_ts is not None:
+        return now_ts >= fixed_end_ts
+    if now_ts - start_ts >= max_sec:
+        return True
+    return (now_ts - max(start_ts, last_motion_ts)) >= idle_sec
+
+
+def _clip_disk_low(min_free_mb=500):
+    try:
+        return shutil.disk_usage(SECURITY_WORK_DIR).free < min_free_mb * 1024 * 1024
+    except Exception:
+        return False
+
+
+def _clip_caption_part(caption, part_no, dur=None):
+    """Caption for a video part: '[part 2] Security Clip ... · 121s'."""
+    cap = f"[part {part_no}] {caption}" if part_no else caption
+    if dur:
+        cap += f" \u00b7 {int(round(dur))}s"
+    return cap[:1024]
 
 
 def _set_security_armed_flag(armed):
@@ -1189,6 +1305,13 @@ class SecurityMonitor:
         self._resolved_dev = ""
         self._cooldown_sec = 45
         self._clip_sec = 8
+        self._clip_mode = "until_motion_stops"
+        self._idle_sec = 10
+        self._max_clip_sec = 600
+        self._segment_sec = 120
+        self._min_free_mb = 500
+        self._clip_w = 640
+        self._clip_h = 480
 
     def is_armed(self):
         with self._lock:
@@ -1224,6 +1347,15 @@ class SecurityMonitor:
             self._resolved_dev = resolved
             self._cooldown_sec = max(15, int(cfg.get("SECURITY_COOLDOWN", 45) or 45))
             self._clip_sec = max(5, min(15, int(cfg.get("SECURITY_CLIP_SECONDS", 8) or 8)))
+            self._clip_mode = (
+                "fixed"
+                if str(cfg.get("SECURITY_CLIP_MODE", "until_motion_stops")).strip().lower() == "fixed"
+                else "until_motion_stops"
+            )
+            self._idle_sec = max(5, min(120, int(cfg.get("SECURITY_MOTION_IDLE_SECONDS", 10) or 10)))
+            self._max_clip_sec = max(60, min(1800, int(cfg.get("SECURITY_MAX_CLIP_MINUTES", 10) or 10) * 60))
+            self._segment_sec = max(0, min(600, int(cfg.get("SECURITY_SEGMENT_SECONDS", 120) or 0)))
+            self._min_free_mb = max(100, int(cfg.get("SECURITY_MIN_FREE_MB", 500) or 500))
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
             self._thread = threading.Thread(
@@ -1240,11 +1372,18 @@ class SecurityMonitor:
             return False, f"Failed to start security camera ({start_status['err']})."
 
         _set_security_armed_flag(True)
+        if self._clip_mode == "fixed":
+            clip_line = f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip"
+        else:
+            clip_line = (
+                f"- Alert Output: Instant JPEG + MP4 until {self._idle_sec}s idle "
+                f"(max {self._max_clip_sec // 60} min, parts of {self._segment_sec}s)"
+            )
         return True, (
             "Security Mode ENABLED\n\n"
-            f"- Camera: {cam['name']} ({resolved}, 640x480)\n"
+            f"- Camera: {cam['name']} ({resolved}, auto resolution)\n"
             "- Detection: OpenCV Motion + HOG Person\n"
-            f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip\n"
+            f"{clip_line}\n"
             f"- Cooldown: {self._cooldown_sec}s between alerts\n"
             "Send /security_off when you return home."
         )
@@ -1311,7 +1450,8 @@ class SecurityMonitor:
             if not cam:
                 return None, cam_err or NO_CAMERA_MSG
             resolved = cam["path"]
-            stream, fr, err = _open_security_stream(resolved, width=640, height=480, fps=None, max_frames=8, retries=2)
+            snap_w, snap_h = choose_stream_mode(probe_camera_capabilities(resolved))
+            stream, fr, err = _open_security_stream(resolved, width=snap_w, height=snap_h, fps=None, max_frames=8, retries=2)
             if stream is None or fr is None:
                 return None, f"Could not open security webcam ({resolved}: {err})."
             for _ in range(7):
@@ -1320,7 +1460,7 @@ class SecurityMonitor:
                     break
                 fr = tmp_fr
             stamped = _stamp_security_frame(fr, "SECURITY SNAPSHOT [ON-DEMAND]", bar_color=(15, 23, 42))
-            ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if not ok_enc:
                 return None, "Failed to encode snapshot JPEG."
             return buf.tobytes(), None
@@ -1366,10 +1506,14 @@ class SecurityMonitor:
             up_s = max(0, int(time.time() - self._started_at))
             up_txt = f"{up_s // 3600}h {(up_s % 3600) // 60}m" if up_s >= 3600 else f"{up_s // 60}m {up_s % 60}s"
             lines.append(f"Session: Active {up_txt} | Alerts this session: {self._session_events}")
-        lines.append(
-            f"Settings: Cooldown {max(15, int(cfg.get('SECURITY_COOLDOWN', 45) or 45))}s | "
-            f"Clip ~{max(5, min(15, int(cfg.get('SECURITY_CLIP_SECONDS', 8) or 8)))}s MP4 + JPEG"
-        )
+        if self._clip_mode == "fixed":
+            clip_txt = f"Clip ~{self._clip_sec}s MP4 + JPEG"
+        else:
+            clip_txt = (
+                f"Clip until {self._idle_sec}s idle (max {self._max_clip_sec // 60} min, "
+                f"parts of {self._segment_sec}s) MP4 + JPEG"
+            )
+        lines.append(f"Settings: Cooldown {self._cooldown_sec}s | {clip_txt}")
         lines.append(
             f"Total Logged Events: {st.get('total_events', 0)} "
             f"(Person: {st.get('person_events', 0)}, Motion: {st.get('motion_events', 0)})"
@@ -1389,39 +1533,84 @@ class SecurityMonitor:
         lines.append("Commands: /security_on | /security_off | /snapshot | /snap")
         return "\n".join(lines)
 
-    def _finalize_and_send_clip(self, recorder, token, chat_id, caption, target_dur):
-        mp4_bytes, err = recorder.finish()
-        if mp4_bytes:
+    def _send_clip_segment(self, token, chat_id, seg_path, caption, part_no):
+        """Send one finished video part (<=45 MB) and delete it."""
+        try:
+            if not os.path.exists(seg_path) or os.path.getsize(seg_path) < 512:
+                return False
+            dur = 0.0
+            try:
+                out = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                     "-of", "default=nw=1:nk=1", seg_path],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+                ).stdout.decode("utf-8", "ignore").strip()
+                dur = float(out or 0)
+            except Exception:
+                dur = 0.0
+            size_mb = os.path.getsize(seg_path) / (1024.0 * 1024.0)
+            if size_mb > 45.0:
+                self._safe_send(
+                    token, chat_id, send_message,
+                    f"Security clip part {part_no} skipped: {size_mb:.0f} MB exceeds the Telegram upload limit.",
+                )
+                return False
+            with open(seg_path, "rb") as f:
+                data = f.read()
             self._safe_send(
-                token,
-                chat_id,
-                send_video,
-                mp4_bytes,
-                caption=caption,
-                duration=max(1, int(round(target_dur))),
-                width=640,
-                height=480,
-                timeout=60,
+                token, chat_id, send_video, data,
+                caption=_clip_caption_part(caption, part_no, dur),
+                duration=max(1, int(round(dur))),
+                width=self._clip_w,
+                height=self._clip_h,
+                timeout=120,
             )
-        elif err:
+            return True
+        except Exception as e:
+            print(f"[security clip send error] {e}", file=sys.stderr, flush=True)
+            return False
+        finally:
+            try:
+                os.remove(seg_path)
+            except Exception:
+                pass
+
+    def _finalize_and_send_clip(self, recorder, token, chat_id, caption, part_start=1):
+        parts, err = recorder.finish()
+        if err:
             print(f"[security clip error] {err}", file=sys.stderr, flush=True)
+        for i, seg in enumerate(parts):
+            self._send_clip_segment(token, chat_id, seg, caption, part_start + i)
+        recorder.cleanup()
 
     def _monitor_loop(self, cfg, token, chat_id, resolved, ready_evt, start_status):
         fps = max(3.0, min(10.0, float(cfg.get("SECURITY_FPS", 6.0) or 6.0)))
         cooldown = self._cooldown_sec
         clip_sec = self._clip_sec
+        clip_mode = self._clip_mode
+        idle_sec = self._idle_sec
+        max_clip_sec = self._max_clip_sec
+        segment_sec = self._segment_sec
+        min_free_mb = self._min_free_mb
         min_area_small = max(180, int(cfg.get("SECURITY_MIN_AREA", 1800) or 1800) // 4)
+
+        # Dynamic resolution: probe what this camera + transport really delivers.
+        want = parse_res_spec(cfg.get("SECURITY_STREAM_RES", "auto"))
+        stream_w, stream_h = choose_stream_mode(probe_camera_capabilities(resolved), *(want or (0, 0)))
+        self._clip_w, self._clip_h = stream_w, stream_h
 
         stream = None
         recorder = None
         recorder_start_ts = 0.0
-        recorder_end_ts = 0.0
+        recorder_end_ts = None
         recorder_caption = ""
+        part_no = 1
+        last_motion_ts = 0.0
 
         with self._cam_lock:
             try:
                 stream, first_fr, open_err = _open_security_stream(
-                    resolved, width=640, height=480, fps=fps, retries=2
+                    resolved, width=stream_w, height=stream_h, fps=fps, retries=2
                 )
                 if stream is None or first_fr is None:
                     start_status["err"] = open_err or f"cannot open {resolved}"
@@ -1466,20 +1655,11 @@ class SecurityMonitor:
 
                     pre_buf.append((t_loop, frame.copy()))
 
-                    # Active clip recording phase
+                    # Active clip recording phase - write the frame only; the stop
+                    # decision happens after motion analysis so motion extends the clip.
                     if recorder is not None:
                         rec_fr = _stamp_security_frame(frame, "RECORDING SECURITY CLIP", bar_color=(127, 29, 29))
                         recorder.write_frame(rec_fr)
-                        if t_loop >= recorder_end_ts or self._stop_evt.is_set():
-                            rec_done = recorder
-                            cap_done = recorder_caption
-                            dur_done = max(2.0, t_loop - recorder_start_ts + 1.5)
-                            recorder = None
-                            threading.Thread(
-                                target=self._finalize_and_send_clip,
-                                args=(rec_done, token, chat_id, cap_done, dur_done),
-                                daemon=True,
-                            ).start()
 
                     # OpenCV motion + conditional HOG person detection
                     small = cv2.resize(frame, (320, 240))
@@ -1496,6 +1676,10 @@ class SecurityMonitor:
                     cnt_res = cv2.findContours(fg_bin, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                     contours = cnt_res[0] if len(cnt_res) == 2 else cnt_res[1]
 
+                    # Detection runs on a 320x240 resize; scale boxes back to the real
+                    # stream size (dynamic resolution: 640x480, 1280x720, ...).
+                    sx = frame.shape[1] / 320.0
+                    sy = frame.shape[0] / 240.0
                     motion_boxes = []
                     total_area = 0.0
                     for c in contours:
@@ -1504,11 +1688,12 @@ class SecurityMonitor:
                             continue
                         total_area += area
                         x, y, bw, bh = cv2.boundingRect(c)
-                        motion_boxes.append((x * 2, y * 2, bw * 2, bh * 2))
+                        motion_boxes.append((int(x * sx), int(y * sy), int(bw * sx), int(bh * sy)))
 
                     motion_frac = total_area / float(320 * 240)
                     if motion_boxes and motion_frac < 0.90:
                         motion_hits += 1
+                        last_motion_ts = t_loop
                     else:
                         motion_hits = 0
 
@@ -1530,7 +1715,7 @@ class SecurityMonitor:
                             for idx_r, (rx, ry, rw, rh) in enumerate(rects):
                                 wt = float(np.asarray(w_arr[idx_r]).item()) if idx_r < len(w_arr) else 1.0
                                 if wt >= 0.25:
-                                    person_boxes.append((int(rx) * 2, int(ry) * 2, int(rw) * 2, int(rh) * 2))
+                                    person_boxes.append((int(rx * sx), int(ry * sy), int(rw * sx), int(rh * sy)))
 
                         draw_boxes = []
                         for x, y, bw, bh in motion_boxes[:5]:
@@ -1568,16 +1753,50 @@ class SecurityMonitor:
                         _append_security_event(ev_type, detail_s, snapshot_sent=ok_jpg, clip_sec=clip_sec)
 
                         try:
-                            rec = _ClipRecorder(640, 480, fps=fps)
+                            rec = _ClipRecorder(frame.shape[1], frame.shape[0], fps=fps, segment_seconds=segment_sec)
                             for _, p_fr in list(pre_buf)[:-1]:
                                 rec.write_frame(_stamp_security_frame(p_fr, "PRE-EVENT BUFFER", bar_color=(30, 41, 59)))
                             rec.write_frame(annotated)
                             recorder = rec
                             recorder_start_ts = t_loop
-                            recorder_end_ts = t_loop + max(3.5, float(clip_sec) - 1.5)
-                            recorder_caption = f"Security Clip (~{clip_sec}s) | {ev_type} @ {ts_disp}"
+                            last_motion_ts = t_loop
+                            part_no = 1
+                            recorder_end_ts = (t_loop + max(3.5, float(clip_sec) - 1.5)) if clip_mode == "fixed" else None
+                            recorder_caption = f"Security Clip | {ev_type} @ {ts_disp}"
                         except Exception as e:
                             print(f"[security recorder start error] {e}", file=sys.stderr, flush=True)
+
+                    # Send finished video parts and decide whether the recording stops
+                    # (fixed duration, motion idle timeout, max length or low disk).
+                    if recorder is not None:
+                        for seg in recorder.take_ready_segments():
+                            threading.Thread(
+                                target=self._send_clip_segment,
+                                args=(token, chat_id, seg, recorder_caption, part_no),
+                                daemon=True,
+                            ).start()
+                            part_no += 1
+                        fixed_end = recorder_end_ts if clip_mode == "fixed" else None
+                        stop_now = self._stop_evt.is_set() or _clip_should_stop(
+                            t_loop, recorder_start_ts, last_motion_ts, idle_sec, max_clip_sec,
+                            fixed_end_ts=fixed_end,
+                        )
+                        if not stop_now and _clip_disk_low(min_free_mb):
+                            stop_now = True
+                            self._safe_send(
+                                token, chat_id, send_message,
+                                f"Security recording stopped: free disk below {min_free_mb} MB.",
+                            )
+                        if stop_now:
+                            rec_done = recorder
+                            cap_done = recorder_caption
+                            p_no = part_no
+                            recorder = None
+                            threading.Thread(
+                                target=self._finalize_and_send_clip,
+                                args=(rec_done, token, chat_id, cap_done, p_no),
+                                daemon=True,
+                            ).start()
             except Exception as e:
                 print(f"[security monitor error] {e}", file=sys.stderr, flush=True)
                 start_status["err"] = str(e)
@@ -1589,7 +1808,7 @@ class SecurityMonitor:
                         token,
                         chat_id,
                         recorder_caption or "Security Clip (stopped)",
-                        max(2.0, time.time() - recorder_start_ts),
+                        part_no,
                     )
                 if stream is not None:
                     try:

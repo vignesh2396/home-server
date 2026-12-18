@@ -1318,6 +1318,33 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(repos[0]["name"], "fallback/repo")
         self.assertTrue(any("api.github.com" in u for u in calls))
 
+    def test_security_clip_helpers(self):
+        bot = self.bot
+        # Resolution specs and dynamic mode choice
+        self.assertIsNone(bot.parse_res_spec("auto"))
+        self.assertIsNone(bot.parse_res_spec("bogus"))
+        self.assertEqual(bot.parse_res_spec("1280x720"), (1280, 720))
+        modes = [(1920, 1080), (1280, 720), (640, 480)]
+        self.assertEqual(bot.choose_stream_mode(modes), (1280, 720))       # auto caps at 720p
+        self.assertEqual(bot.choose_stream_mode(modes, 640, 480), (640, 480))
+        self.assertEqual(bot.choose_stream_mode(modes, 800, 600), (640, 480))
+        self.assertEqual(bot.choose_stream_mode(modes, 4000, 4000), (1920, 1080))
+        self.assertEqual(bot.choose_stream_mode([], 0, 0), (640, 480))
+
+        # Motion-driven recording stop rules
+        self.assertFalse(bot._clip_should_stop(now_ts=100, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600))
+        self.assertTrue(bot._clip_should_stop(now_ts=106, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600))
+        self.assertFalse(bot._clip_should_stop(now_ts=105, start_ts=90, last_motion_ts=104, idle_sec=10, max_sec=600))
+        self.assertTrue(bot._clip_should_stop(now_ts=700, start_ts=90, last_motion_ts=699, idle_sec=10, max_sec=600))
+        # Fixed mode keeps the old behavior
+        self.assertFalse(bot._clip_should_stop(now_ts=100, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600, fixed_end_ts=110))
+        self.assertTrue(bot._clip_should_stop(now_ts=110, start_ts=90, last_motion_ts=95, idle_sec=10, max_sec=600, fixed_end_ts=110))
+
+        # Segment captions
+        self.assertIn("part 2", bot._clip_caption_part("Security Clip", 2, 121.4))
+        self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
+        self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
+
     def test_bot_conf_validation(self):
         bot = self.bot
         bot._CONF_WARNED.clear()
