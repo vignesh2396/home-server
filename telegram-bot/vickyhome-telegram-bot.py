@@ -201,6 +201,7 @@ _TGBOT_KNOWN_KEYS = {
     "SECURITY_SEGMENT_SECONDS", "SECURITY_MIN_FREE_MB", "SECURITY_STREAM_RES",
     "SECURITY_MEDIA_ARCHIVE", "SECURITY_MEDIA_DIR", "SECURITY_MEDIA_MAX_PCT",
     "SECURITY_MEDIA_TARGET_PCT", "SECURITY_RECORD_MODE", "SECURITY_CONTINUOUS_KEEP_HOURS",
+    "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA",
     "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
 }
@@ -223,7 +224,7 @@ def validate_conf(cfg):
         "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
         "SECURITY_MOTION_IDLE_SECONDS", "SECURITY_MAX_CLIP_MINUTES", "SECURITY_SEGMENT_SECONDS",
         "SECURITY_MIN_FREE_MB", "SECURITY_MEDIA_MAX_PCT", "SECURITY_MEDIA_TARGET_PCT",
-        "SECURITY_CONTINUOUS_KEEP_HOURS",
+        "SECURITY_CONTINUOUS_KEEP_HOURS", "SECURITY_DARK_LUMA",
         "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     ):
         val = cfg.get(key, "")
@@ -1432,6 +1433,18 @@ def archive_security_media(data, ext, tag="", media_dir=None, max_pct=80.0, targ
         return None
 
 
+def _night_detection_params(mean_luma, dark_luma=40.0, night_auto=True):
+    """Pure: adjust detection for low light. Returns (is_dark, min_area_mult, use_hog)."""
+    try:
+        is_dark = bool(night_auto) and float(mean_luma) < float(dark_luma)
+    except (TypeError, ValueError):
+        return False, 1.0, True
+    if is_dark:
+        # Dark frames are noisy: require bigger blobs and skip the useless HOG pass.
+        return True, 2.0, False
+    return False, 1.0, True
+
+
 def _media_settings_from_cfg(cfg):
     """Effective archive/record settings (defaults applied) - shared by arm() and status."""
     archive_on = str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() != "0"
@@ -1996,6 +2009,12 @@ class SecurityMonitor:
                 kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
                 hog = cv2.HOGDescriptor()
                 hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                night_auto = str(cfg.get("SECURITY_NIGHT_AUTO", "1")).strip() != "0"
+                try:
+                    dark_luma = float(cfg.get("SECURITY_DARK_LUMA", 40) or 40)
+                except ValueError:
+                    dark_luma = 40.0
 
                 # 24/7 CCTV mode: one always-on encoder; segments are archived as
                 # continuous/, and any segment that saw motion is also kept as motion/.
@@ -2071,7 +2090,15 @@ class SecurityMonitor:
 
                     # OpenCV motion + conditional HOG person detection
                     small = cv2.resize(frame, (320, 240))
-                    blur = cv2.GaussianBlur(small, (5, 5), 0)
+                    gray_small = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    is_dark, area_mult, use_hog = _night_detection_params(
+                        float(gray_small.mean()), dark_luma, night_auto
+                    )
+                    if is_dark:
+                        # Low light: normalize contrast + stronger blur to suppress gain noise
+                        blur = cv2.GaussianBlur(clahe.apply(gray_small), (7, 7), 0)
+                    else:
+                        blur = cv2.GaussianBlur(small, (5, 5), 0)
                     fg = bg_sub.apply(blur, learningRate=0.08 if warmup_left > 0 else 0.015)
 
                     if warmup_left > 0:
@@ -2090,9 +2117,10 @@ class SecurityMonitor:
                     sy = frame.shape[0] / 240.0
                     motion_boxes = []
                     total_area = 0.0
+                    eff_min_area = min_area_small * area_mult
                     for c in contours:
                         area = cv2.contourArea(c)
-                        if area < min_area_small:
+                        if area < eff_min_area:
                             continue
                         total_area += area
                         x, y, bw, bh = cv2.boundingRect(c)
@@ -2126,9 +2154,12 @@ class SecurityMonitor:
                         self._last_alert_ts = t_loop
                         self._session_events += 1
 
-                        rects, weights = hog.detectMultiScale(
-                            small, winStride=(8, 8), padding=(4, 4), scale=1.08
-                        )
+                        if use_hog:
+                            rects, weights = hog.detectMultiScale(
+                                small, winStride=(8, 8), padding=(4, 4), scale=1.08
+                            )
+                        else:
+                            rects, weights = [], None  # dark frame: HOG can't see texture
                         person_boxes = []
                         if len(rects) > 0:
                             w_arr = list(weights) if weights is not None else []
@@ -2148,6 +2179,7 @@ class SecurityMonitor:
                         detail_s = (
                             f"{len(person_boxes)} person box(es), {len(motion_boxes)} motion zone(s), "
                             f"coverage={motion_frac * 100:.1f}%"
+                            + (" \u00b7 night" if is_dark else "")
                         )
                         banner = (
                             f"PERSON DETECTED ({len(person_boxes)})"

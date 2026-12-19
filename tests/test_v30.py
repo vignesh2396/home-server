@@ -1436,6 +1436,15 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_night_detection_params(self):
+        bot = self.bot
+        self.assertEqual(bot._night_detection_params(80), (False, 1.0, True))
+        # Dark frame: larger minimum blob, no HOG pass
+        self.assertEqual(bot._night_detection_params(20), (True, 2.0, False))
+        self.assertEqual(bot._night_detection_params(20, dark_luma=10), (False, 1.0, True))
+        self.assertEqual(bot._night_detection_params(20, night_auto=False), (False, 1.0, True))
+        self.assertEqual(bot._night_detection_params("bad"), (False, 1.0, True))
+
     def test_security_archive_helpers(self):
         bot = self.bot
         # Prune decision is pure: only when above max_pct, deleting oldest until target_pct
