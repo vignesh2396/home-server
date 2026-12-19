@@ -1421,6 +1421,27 @@ def archive_security_media(data, ext, tag="", media_dir=None, max_pct=80.0, targ
         return None
 
 
+def _media_settings_from_cfg(cfg):
+    """Effective archive/record settings (defaults applied) - shared by arm() and status."""
+    archive_on = str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() != "0"
+    media_dir = (
+        str(cfg.get("SECURITY_MEDIA_DIR", SECURITY_ARCHIVE_DEFAULT_DIR) or SECURITY_ARCHIVE_DEFAULT_DIR)
+        if archive_on else ""
+    )
+    try:
+        max_pct = min(98.0, max(50.0, float(cfg.get("SECURITY_MEDIA_MAX_PCT", 80) or 80)))
+        target_pct = min(max_pct - 1.0, max(30.0, float(cfg.get("SECURITY_MEDIA_TARGET_PCT", 70) or 70)))
+        keep_hours = max(0.0, float(cfg.get("SECURITY_CONTINUOUS_KEEP_HOURS", 0) or 0))
+    except (TypeError, ValueError):
+        max_pct, target_pct, keep_hours = 80.0, 70.0, 0.0
+    record_mode = (
+        "continuous"
+        if str(cfg.get("SECURITY_RECORD_MODE", "motion")).strip().lower() == "continuous"
+        else "motion"
+    )
+    return media_dir, max_pct, target_pct, keep_hours, record_mode
+
+
 def _load_notify_setting(default=True):
     try:
         st = _atomic_json_read(SECURITY_STATE_PATH, {})
@@ -1634,22 +1655,13 @@ class SecurityMonitor:
             self._segment_sec = max(0, min(600, int(cfg.get("SECURITY_SEGMENT_SECONDS", 120) or 0)))
             self._min_free_mb = max(100, int(cfg.get("SECURITY_MIN_FREE_MB", 500) or 500))
             # Local archive of every captured photo/clip part, pruned when the disk fills.
-            if str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() == "1":
-                self._media_dir = str(cfg.get("SECURITY_MEDIA_DIR", SECURITY_ARCHIVE_DEFAULT_DIR) or SECURITY_ARCHIVE_DEFAULT_DIR)
-            else:
-                self._media_dir = ""
-            try:
-                self._media_max_pct = min(98.0, max(50.0, float(cfg.get("SECURITY_MEDIA_MAX_PCT", 80) or 80)))
-                self._media_target_pct = min(self._media_max_pct - 1.0, max(30.0, float(cfg.get("SECURITY_MEDIA_TARGET_PCT", 70) or 70)))
-                self._cctv_keep_hours = max(0.0, float(cfg.get("SECURITY_CONTINUOUS_KEEP_HOURS", 0) or 0))
-            except ValueError:
-                self._media_max_pct, self._media_target_pct = 80.0, 70.0
-                self._cctv_keep_hours = 0.0
-            self._record_mode = (
-                "continuous"
-                if str(cfg.get("SECURITY_RECORD_MODE", "motion")).strip().lower() == "continuous"
-                else "motion"
-            )
+            (
+                self._media_dir,
+                self._media_max_pct,
+                self._media_target_pct,
+                self._cctv_keep_hours,
+                self._record_mode,
+            ) = _media_settings_from_cfg(cfg)
             self._notify_enabled = _load_notify_setting()
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
@@ -1809,15 +1821,17 @@ class SecurityMonitor:
                 f"parts of {self._segment_sec}s) MP4 + JPEG"
             )
         lines.append(f"Settings: Cooldown {self._cooldown_sec}s | {clip_txt}")
-        if getattr(self, "_media_dir", ""):
+        media_dir, max_pct, target_pct, keep_hours, record_mode = _media_settings_from_cfg(cfg)
+        if media_dir:
+            keep_txt = f", keep {keep_hours:g}h" if keep_hours else ""
             lines.append(
-                f"Archive: {self._media_dir} (oldest auto-deleted at {self._media_max_pct:.0f}% disk, "
-                f"down to {self._media_target_pct:.0f}%)"
+                f"Archive: {media_dir} (oldest auto-deleted at {max_pct:.0f}% disk, "
+                f"down to {target_pct:.0f}%{keep_txt})"
             )
         else:
-            lines.append("Archive: OFF (captures are only sent to Telegram)")
+            lines.append("Archive: OFF (SECURITY_MEDIA_ARCHIVE=0 - captures are only sent to Telegram)")
         lines.append(
-            f"Record mode: {getattr(self, '_record_mode', 'motion').upper()} | "
+            f"Record mode: {record_mode.upper()} | "
             f"Telegram notifications: {'ON' if self.get_notify() else 'OFF'}"
         )
         lines.append(
