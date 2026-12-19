@@ -1436,6 +1436,30 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_security_archive_helpers(self):
+        bot = self.bot
+        # Prune decision is pure: only when above max_pct, deleting oldest until target_pct
+        sizes = [100, 100, 100, 100]  # oldest first
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=400, total_bytes=1000), 0)   # 40% - no prune
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=850, total_bytes=1000), 2)   # 85% -> <= 70%
+        self.assertEqual(bot._archive_delete_count([500, 100], used_bytes=850, total_bytes=1000), 1)  # one big old file
+        self.assertEqual(bot._archive_delete_count([10, 10], used_bytes=850, total_bytes=1000), 2)  # can't reach target: all
+        self.assertEqual(bot._archive_delete_count([], used_bytes=990, total_bytes=1000), 0)
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=850, total_bytes=0), 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = bot.archive_security_media(b"\xff\xd8data1", ".jpg", "person", media_dir=td)
+            p2 = bot.archive_security_media(b"\xff\xd8data2", ".jpg", "person", media_dir=td)
+            self.assertTrue(p1 and p2 and p1 != p2)  # unique names even in the same second
+            self.assertTrue(os.path.basename(p1).endswith("_person.jpg"))
+            src = os.path.join(td, "src.mp4")
+            with open(src, "wb") as f:
+                f.write(b"mp4data")
+            p3 = bot.archive_security_media_file(src, "clip01", media_dir=td)
+            self.assertTrue(p3 and p3.endswith("_clip01.mp4"))
+            with open(p3, "rb") as f:
+                self.assertEqual(f.read(), b"mp4data")
+
     def test_bot_conf_validation(self):
         bot = self.bot
         bot._CONF_WARNED.clear()

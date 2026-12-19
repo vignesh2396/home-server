@@ -569,6 +569,7 @@ EXTERNAL_CAMERA_BRANDS = (
 SECURITY_STATE_PATH = "/var/lib/vickyhome-tgbot/security_state.json"
 SECURITY_LOG_PATH = "/var/lib/vickyhome-tgbot/security_events.log"
 SECURITY_WORK_DIR = "/var/lib/vickyhome-tgbot"
+SECURITY_ARCHIVE_DEFAULT_DIR = "/home/shared/security_media"
 SECURITY_STATE_LOCK = threading.Lock()
 SNAP_LOCK = threading.Lock()
 
@@ -1311,6 +1312,88 @@ def _clip_caption_part(caption, part_no, dur=None):
     return cap[:1024]
 
 
+def _archive_delete_count(sizes_oldest_first, used_bytes, total_bytes, max_pct=80.0, target_pct=70.0):
+    """Pure: how many oldest archive files to delete to get from max_pct down to target_pct."""
+    try:
+        if total_bytes <= 0 or not sizes_oldest_first:
+            return 0
+        if used_bytes / float(total_bytes) * 100.0 < max_pct:
+            return 0
+        goal = total_bytes * target_pct / 100.0
+        freed = 0
+        for i, s in enumerate(sizes_oldest_first, 1):
+            freed += max(0, int(s))
+            if used_bytes - freed <= goal:
+                return i
+        return len(sizes_oldest_first)
+    except (TypeError, ValueError):
+        return 0
+
+
+def prune_media_archive(media_dir, max_pct=80.0, target_pct=70.0):
+    """Delete the oldest files in the archive until disk usage drops below target_pct."""
+    try:
+        st = os.statvfs(media_dir)
+        total = st.f_blocks * st.f_frsize
+        used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    except Exception:
+        return 0
+    try:
+        files = sorted(
+            (os.path.join(media_dir, n) for n in os.listdir(media_dir)),
+            key=lambda p: os.path.getmtime(p) if os.path.isfile(p) else float("inf"),
+        )
+        files = [f for f in files if os.path.isfile(f)]
+        sizes = [os.path.getsize(f) for f in files]
+    except Exception:
+        return 0
+    count = _archive_delete_count(sizes, used, total, max_pct, target_pct)
+    deleted = 0
+    for f in files[:count]:
+        try:
+            os.remove(f)
+            deleted += 1
+        except OSError:
+            pass
+    if deleted:
+        print(f"[security archive] pruned {deleted} oldest file(s) at {used * 100.0 / max(1, total):.0f}% disk", file=sys.stderr, flush=True)
+    return deleted
+
+
+def archive_security_media(data, ext, tag="", media_dir=None, max_pct=80.0, target_pct=70.0):
+    """Persist a captured photo/video part and prune the archive when storage fills."""
+    media_dir = media_dir or SECURITY_ARCHIVE_DEFAULT_DIR
+    try:
+        os.makedirs(media_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        base = f"{ts}_{tag or 'sec'}"
+        path = os.path.join(media_dir, f"{base}{ext}")
+        idx = 1
+        while os.path.exists(path):
+            path = os.path.join(media_dir, f"{base}_{idx}{ext}")
+            idx += 1
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o644)
+        prune_media_archive(media_dir, max_pct, target_pct)
+        return path
+    except Exception as e:
+        print(f"[security archive error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def archive_security_media_file(src_path, tag="", media_dir=None, max_pct=80.0, target_pct=70.0):
+    """Copy a finished clip part into the archive (see archive_security_media)."""
+    media_dir = media_dir or SECURITY_ARCHIVE_DEFAULT_DIR
+    try:
+        ext = os.path.splitext(src_path)[1] or ".bin"
+        with open(src_path, "rb") as f:
+            return archive_security_media(f.read(), ext, tag=tag, media_dir=media_dir, max_pct=max_pct, target_pct=target_pct)
+    except Exception as e:
+        print(f"[security archive error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
 CLIP_MAX_SEND_MB = 45.0
 
 
@@ -1429,6 +1512,9 @@ class SecurityMonitor:
         self._min_free_mb = 500
         self._clip_w = 640
         self._clip_h = 480
+        self._media_dir = ""
+        self._media_max_pct = 80.0
+        self._media_target_pct = 70.0
 
     def is_armed(self):
         with self._lock:
@@ -1473,6 +1559,16 @@ class SecurityMonitor:
             self._max_clip_sec = max(60, min(1800, int(cfg.get("SECURITY_MAX_CLIP_MINUTES", 10) or 10) * 60))
             self._segment_sec = max(0, min(600, int(cfg.get("SECURITY_SEGMENT_SECONDS", 120) or 0)))
             self._min_free_mb = max(100, int(cfg.get("SECURITY_MIN_FREE_MB", 500) or 500))
+            # Local archive of every captured photo/clip part, pruned when the disk fills.
+            if str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() == "1":
+                self._media_dir = str(cfg.get("SECURITY_MEDIA_DIR", SECURITY_ARCHIVE_DEFAULT_DIR) or SECURITY_ARCHIVE_DEFAULT_DIR)
+            else:
+                self._media_dir = ""
+            try:
+                self._media_max_pct = min(98.0, max(50.0, float(cfg.get("SECURITY_MEDIA_MAX_PCT", 80) or 80)))
+                self._media_target_pct = min(self._media_max_pct - 1.0, max(30.0, float(cfg.get("SECURITY_MEDIA_TARGET_PCT", 70) or 70)))
+            except ValueError:
+                self._media_max_pct, self._media_target_pct = 80.0, 70.0
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
             self._thread = threading.Thread(
@@ -1631,6 +1727,13 @@ class SecurityMonitor:
                 f"parts of {self._segment_sec}s) MP4 + JPEG"
             )
         lines.append(f"Settings: Cooldown {self._cooldown_sec}s | {clip_txt}")
+        if getattr(self, "_media_dir", ""):
+            lines.append(
+                f"Archive: {self._media_dir} (oldest auto-deleted at {self._media_max_pct:.0f}% disk, "
+                f"down to {self._media_target_pct:.0f}%)"
+            )
+        else:
+            lines.append("Archive: OFF (captures are only sent to Telegram)")
         lines.append(
             f"Total Logged Events: {st.get('total_events', 0)} "
             f"(Person: {st.get('person_events', 0)}, Motion: {st.get('motion_events', 0)})"
@@ -1685,6 +1788,11 @@ class SecurityMonitor:
                 dur = 0.0
             with open(send_path, "rb") as f:
                 data = f.read()
+            if self._media_dir:
+                archive_security_media(
+                    data, ".mp4", f"clip{part_no:02d}",
+                    media_dir=self._media_dir, max_pct=self._media_max_pct, target_pct=self._media_target_pct,
+                )
             self._safe_send(
                 token, chat_id, send_video, data,
                 caption=_clip_caption_part(caption, part_no, dur),
@@ -1872,6 +1980,13 @@ class SecurityMonitor:
                             daemon=True,
                         ).start()
                         if ok_jpg:
+                            if self._media_dir:
+                                threading.Thread(
+                                    target=archive_security_media,
+                                    args=(jpg_buf.tobytes(), ".jpg", ev_type.lower()),
+                                    kwargs={"media_dir": self._media_dir, "max_pct": self._media_max_pct, "target_pct": self._media_target_pct},
+                                    daemon=True,
+                                ).start()
                             try:
                                 # Keep the last alert frame for the Security wall slide
                                 snap_path = os.path.join(SECURITY_WORK_DIR, "last_snapshot.jpg")
