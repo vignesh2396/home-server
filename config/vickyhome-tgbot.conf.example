@@ -36,6 +36,17 @@ SPACE_ALERTS=1
 # SECURITY_DEVICE=/dev/v4l/by-id/usb-Your_Webcam-video-index0
 # SNAP_DEVICE=/dev/v4l/by-id/usb-Your_Webcam-video-index0
 # SECURITY_COOLDOWN=45
-# SECURITY_CLIP_SECONDS=8
 # SECURITY_MIN_AREA=1800
 # SECURITY_FPS=6
+#
+# Clip recording. Default records until motion stops; "fixed" keeps the old fixed length.
+# SECURITY_CLIP_MODE=until_motion_stops   # or: fixed
+# SECURITY_CLIP_SECONDS=8                # fixed mode only (5-15)
+# SECURITY_MOTION_IDLE_SECONDS=10        # stop after N seconds without motion
+# SECURITY_MAX_CLIP_MINUTES=10           # hard cap per event
+# SECURITY_SEGMENT_SECONDS=120           # split long clips into parts (0 = one file)
+# SECURITY_MIN_FREE_MB=500              # stop recording below this free disk
+#
+# Capture resolution: "auto" = highest mode the camera delivers (probes the device),
+# or force one: SECURITY_STREAM_RES=640x480 / SNAP_RESOLUTION handled automatically.
+# SECURITY_STREAM_RES=auto

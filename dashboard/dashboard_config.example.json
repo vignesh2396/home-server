@@ -8,8 +8,6 @@
   "weather_accent": true,
   "pages_enabled": [
     "main",
-    "weather",
-    "system",
     "sky",
     "flight"
   ],
@@ -37,7 +35,10 @@
     "port": 8765,
     "bind": "0.0.0.0",
     "require_header_token": false,
-    "token": "CHANGE_ME_TOKEN"
+    "token": "CHANGE_ME_TOKEN",
+    "https_port": 0,
+    "certfile": "",
+    "keyfile": ""
   },
   "slideshow": {
     "interval_seconds": 15,
@@ -93,6 +94,11 @@
     "url": "http://127.0.0.1:8081/control/stats",
     "username": "YOUR_ADGUARD_USER",
     "password": "CHANGE_ME_ADGUARD_PASSWORD"
+  },
+  "metrics": {
+    "enabled": true,
+    "sample_seconds": 300,
+    "retention_days": 7
   },
   "flights": {
     "enabled": true,

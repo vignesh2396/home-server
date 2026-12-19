@@ -31,16 +31,18 @@ This branch (`dev/lean-profile`) ships the **lean profile**: only the core featu
 | **Tailscale VPN** | Secure access to your server from anywhere, no router port-forwarding |
 | **UFW Firewall** | Locked down to only the ports the suite needs |
 
-### Wall Dashboard (X11 fullscreen, 5 slides)
+### Wall Dashboard (X11 fullscreen, 3 slides)
 | Slide | What it shows |
 | :---: | :--- |
 | **1. Main** | Clock, live weather + icon, unified upcoming list (events · festivals · reminders), thought of the day, online photo, news ticker |
-| **2. Weather** | 12-hour forecast & rain-chance chart, 5-day outlook, sunrise/sunset, moon phase, AQI |
-| **3. System Health** | CPU/RAM/disk gauges (auto-detected hardware: CPU model, cores, OS, kernel, total/available RAM), load, bandwidth, pings, service chips, security-cam status, AdGuard stats, 0-100 health score |
-| **4. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
-| **5. Flight Radar** | Overhead radar around home (5/10/25/50/100 km, `[+/-]` zoom); auto-pops up when a plane is nearby; `[M]` toggles the route map |
+| **2. Sky Dome & ISS** | All-sky dome with live ISS position, next visible pass, ISRO launch info |
+| **3. Flight Radar** | Overhead radar around home (5/10/25/50/100 km, `[+/-]` zoom); auto-pops up when a plane is nearby; `[M]` toggles the route map |
 
 Plus: **news ticker**, **themes & night mode**, **festival celebration engine** (fireworks, snow, diya sparks...), **Phone Remote PWA** (`:8765`) and the **dashboard control API**.
+
+**Web Push notifications (optional)** - the Phone Remote can receive real push notifications (e.g. security alerts) as an installed PWA. It needs HTTPS: set `phone_control.https_port`, `certfile` and `keyfile` in `dashboard_config.json` (any trusted certificate - e.g. Tailscale HTTPS when your tailnet supports it, or a self-signed cert trusted on the phone), then open the remote over `https://` and tap **Enable Push**. No extra Python packages: the Web Push encryption is implemented with `cryptography` in `dashboard/vickyhome_push.py`.
+
+**Security slide (opt-in)** - add `"security"` to `pages_enabled` for an extra slide with camera status, totals, recent events and the last alert snapshot (saved by the bot).
 
 **Thought for the Day (Main slide)** - a categorized local quote bank (motivation, discipline, learning, technology, life, and Tamil Thirukkural with English meaning). One thought per day, deterministic per date, and nothing repeats until the whole pool has cycled. Pick categories in `dashboard_config.json` with `"thought_categories": [...]`; Tamil kurals automatically fall back to their English meaning when no Tamil font is installed (`fonts-lohit-taml` is installed by the installer).
 
@@ -56,6 +58,7 @@ Plus: **news ticker**, **themes & night mode**, **festival celebration engine** 
 | **AI assistant** | `/ai <question>` (Gemini) with short chat memory |
 | **Daily briefing & flight recap** | 07:30 briefing, 21:00 flight recap (systemd timers) |
 | **Tech/AI/OSS news digest** | Hourly RSS digest (deduplicated, quiet 22:00-07:00); feeds in `/etc/vickyhome-technews.json` |
+| **Weekly GitHub Trending digest** | Sunday 09:00 message with the week's top repositories (`/trending` on demand) |
 | **Background flight/space alerts** | Notifies when aircraft are overhead or ISS passes are near |
 | **AI auto-healer** | Every 5 min: diagnoses RAM/CPU/disk/service issues and applies safe allowlisted fixes |
 | **SSH/sudo intrusion alerts** | Instant Telegram alert on logins, brute force and sudo use |
@@ -123,7 +126,7 @@ The 8 installer steps are:
 1. Base system & Python packages (tk, PIL, OpenCV, ffmpeg, fswebcam, v4l-utils...)
 2. AdGuard Home
 3. Tailscale
-4. Wall dashboard (5 slides) + X11 autostart entry
+4. Wall dashboard (3 slides) + X11 autostart entry
 5. Telegram bot + security camera + SSH/sudo alerts + webcam udev fix
 6. AI auto-healer
 7. Health watchdog + config backup
@@ -197,10 +200,11 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 
 | Key | Action |
 | :--- | :--- |
-| `←` / `→` or `1-6` | Previous / next / jump to slide |
+| `←` / `→` or `1-3` | Previous / next / jump to slide |
 | `Space` | Pause/resume auto-rotation |
 | `S` | Jump to Sky Dome (on it: `1-3` picks ISS passes) |
 | `M` | Flight Radar / route map |
+| `+` / `-` | Radar zoom in / out (5-100 km range, also `/radar` in Telegram) |
 | `T` | Cycle theme (Day / Evening / Night / OLED) |
 | `E` | Preview celebration themes |
 | `D` | Night Clock screen (any key wakes) |
@@ -212,7 +216,7 @@ Send `/help` to your bot in Telegram - if it answers, everything is wired up.
 
 ### Phone Remote
 
-Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (slides, play/pause, themes, celebration, brightness, timer...), **Events**, **Alerts**, **Settings**.
+Open `http://<server-ip>:8765/?token=<your-token>` from any phone on the LAN (or via Tailscale). Tabs: **Control** (live wall preview thumbnail, slide switcher, play/pause, celebration themes), **Events**, **Alerts**, **Settings**.
 
 ### Telegram commands (send `/help` for the live list)
 
@@ -221,7 +225,7 @@ Dashboard:  /menu  /dash  /play  /pause  /slide  /theme  /celebrate  /banner
             /brightness  /timer  /night  /heal
 Security:   /security_on  /security_off  /security_status  /snapshot  /snap
 System/AI:  /health  /status  /temp  /ram  /top  /disk  /services  /adguard
-            /technews [on|off|feeds]  /ai  /clear  /flights  /recap  /sky  /briefing  /help
+            /technews [on|off|feeds]  /trending  /ai  /clear  /flights  /recap  /sky  /briefing  /help
 ```
 
 ---
@@ -394,7 +398,7 @@ On a real laptop this is unnecessary - the webcam is detected directly.
 | Watchdog status | `systemctl status vickyhome-watchdog.timer` and `/var/log/vickyhome-watchdog.log` |
 | AI healer status | `systemctl status vickyhome-ai-healer.timer`, or Telegram `/heal report` |
 
-Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00 and the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`).
+Timers: **watchdog** and **AI healer** run every 5 minutes; **briefing** at 07:30, **flight recap** at 21:00, the **tech news digest** hourly (quiet hours 22:00-07:00 configured via `TECH_NEWS_QUIET_HOURS`), the **GitHub Trending digest** every Sunday at 09:00 and the **weekly config backup** every Sunday at 03:30 (`vickyhome-backup.timer`).
 
 Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom URL), and `/etc/vickyhome-tgbot.conf` for `TECH_NEWS_MAX_PER_RUN`, `TECH_NEWS_MAX_PER_FEED`, `TECH_NEWS_MAX_AGE_HOURS`, `TECH_NEWS_QUIET_HOURS`, `TECH_NEWS_INCLUDE` / `TECH_NEWS_EXCLUDE`. In Telegram: `/technews` (latest now), `/technews feeds` (list sources), `/technews on|off` (toggle the hourly push). Preview without sending: `sudo -u vickybot python3 /usr/local/bin/vickyhome-telegram-bot.py --send-technews --dry-run`.
 
@@ -421,7 +425,7 @@ Tech news: edit `/etc/vickyhome-technews.json` to add/remove feeds (any RSS/Atom
 | Service | Port / Protocol | Purpose |
 | :--- | :---: | :--- |
 | AdGuard Home | `53/udp,tcp` & `:8081` (`:3000` first run) | Network-wide DNS ad blocking |
-| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 5-slide wall display + mobile control panel |
+| Wall Dashboard + Phone Remote API | X11 + `:8765/tcp` | 3-slide wall display + mobile control panel |
 | SSH | `22/tcp` | Remote shell (UFW opens this first to avoid lockout) |
 | Tailscale VPN | `tailscale0` interface | Encrypted remote access from anywhere |
 | UFW Firewall | - | Only the ports above are opened |
@@ -438,13 +442,16 @@ homeserver_2026/
 ├── README.md                         # This guide
 ├── requirements.txt                  # Python dependencies
 ├── dashboard/
-│   ├── newdash25.py                  # 5-slide wall dashboard + :8765 Phone Remote/API
+│   ├── newdash25.py                  # 3-slide wall dashboard + :8765 Phone Remote/API
 │   ├── vickyhome_media.py            # Shared gallery sources (Bing/Wallhaven/Wikimedia/NASA/Picsum) + RSS ticker parser
+│   ├── vickyhome_theme.py            # Theme palettes (day/evening/night/OLED + celebration themes)
+│   ├── vickyhome_util.py             # Pure helpers (BMP sanitizer, moon phase, rate formatting, countdowns)
 │   ├── start_dashboard.sh            # Single-instance launcher with crash guard
 │   ├── dashboard.desktop.example     # X11 autostart entry
 │   └── dashboard_config.example.json # Dashboard config template
 ├── telegram-bot/
 │   ├── vickyhome-telegram-bot.py     # Hardened bot + webcam security + AI + dashboard control
+│   ├── vickyhome_news.py            # Tech-news digest + GitHub trending helpers
 │   └── vickyhome-auth-alert.py       # SSH/sudo intrusion alert daemon
 ├── config/
 │   ├── vickyhome-tgbot.conf.example        # Bot config template

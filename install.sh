@@ -96,8 +96,8 @@ apt-get install -y --no-install-recommends \
     ca-certificates curl gnupg lsb-release \
     python3 python3-tk python3-pil python3-pil.imagetk \
     python3-requests python3-feedparser python3-psutil \
-    python3-opencv python3-numpy \
-    ffmpeg fswebcam v4l-utils x11-xserver-utils \
+    python3-opencv python3-numpy python3-cryptography \
+    ffmpeg fswebcam v4l-utils x11-xserver-utils imagemagick \
     fonts-lohit-taml \
     ufw
 
@@ -120,6 +120,9 @@ fi
 if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 Autostart?"; then
     install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
     install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_theme.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py"
+    install -m 0755 "${REPO_DIR}/dashboard/vickyhome_push.py" "${TARGET_HOME}/vickyhome_push.py"
     install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
     if [ ! -f "${TARGET_HOME}/dashboard_config.json" ]; then
         cp "${REPO_DIR}/dashboard/dashboard_config.example.json" "${TARGET_HOME}/dashboard_config.json"
@@ -130,6 +133,9 @@ if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 
         chown -R "${TARGET_USER}:${TARGET_USER}" \
             "${TARGET_HOME}/newdash25.py" \
             "${TARGET_HOME}/vickyhome_media.py" \
+            "${TARGET_HOME}/vickyhome_theme.py" \
+            "${TARGET_HOME}/vickyhome_util.py" \
+            "${TARGET_HOME}/vickyhome_push.py" \
             "${TARGET_HOME}/start_dashboard.sh" \
             "${TARGET_HOME}/dashboard_config.json" \
             "${TARGET_HOME}/.config/autostart"
@@ -148,6 +154,7 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
     chmod 0700 /var/lib/vickyhome-tgbot
 
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
+    install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_news.py" /usr/local/bin/vickyhome_news.py
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py
 
     if [ ! -f /etc/vickyhome-tgbot.conf ]; then
@@ -178,7 +185,9 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
         vickyhome-flight-recap.service \
         vickyhome-flight-recap.timer \
         vickyhome-technews.service \
-        vickyhome-technews.timer; do
+        vickyhome-technews.timer \
+        vickyhome-trending.service \
+        vickyhome-trending.timer; do
         install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
     done
     systemctl daemon-reload
@@ -187,7 +196,8 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
         vickyhome-auth-alert.service \
         vickyhome-briefing.timer \
         vickyhome-flight-recap.timer \
-        vickyhome-technews.timer
+        vickyhome-technews.timer \
+        vickyhome-trending.timer
     echo "  -> Telegram bot, auth alert & briefing/recap/tech-news timers enabled."
     echo "     Add your bot token/chat ID/Gemini key to /etc/vickyhome-tgbot.conf & /etc/vickyhome-alerts.conf."
     echo "     Tech/AI/OSS news feeds: /etc/vickyhome-technews.json (hourly digest, quiet 22:00-07:00)."
@@ -203,9 +213,11 @@ if ask_yes "[7/8] Install Health Watchdog timer & Config Backup?"; then
     install -m 0755 "${REPO_DIR}/scripts/backup_configs.sh" /usr/local/bin/backup_configs.sh
     install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.service" /etc/systemd/system/vickyhome-watchdog.service
     install -m 0644 "${REPO_DIR}/systemd/vickyhome-watchdog.timer" /etc/systemd/system/vickyhome-watchdog.timer
+    install -m 0644 "${REPO_DIR}/systemd/vickyhome-backup.service" /etc/systemd/system/vickyhome-backup.service
+    install -m 0644 "${REPO_DIR}/systemd/vickyhome-backup.timer" /etc/systemd/system/vickyhome-backup.timer
     systemctl daemon-reload
-    systemctl enable --now vickyhome-watchdog.timer
-    echo "  -> Health Watchdog enabled (runs every 5 mins) & backup_configs.sh installed."
+    systemctl enable --now vickyhome-watchdog.timer vickyhome-backup.timer
+    echo "  -> Health Watchdog enabled (5 min) & weekly config backup timer (Sun 03:30)."
     echo "     Safe updater & optimizers stay in the repo: scripts/update.sh, disk_optimize.sh, optimize_server.sh."
 fi
 

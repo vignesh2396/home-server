@@ -21,6 +21,7 @@ import random
 import shutil
 import socket
 import socketserver
+import ssl
 import urllib.parse
 import threading
 import subprocess
@@ -34,6 +35,14 @@ from PIL import Image, ImageTk, ImageOps, ImageEnhance, ImageFilter
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+import vickyhome_theme  # noqa: E402
+import vickyhome_util  # noqa: E402
+import vickyhome_push  # noqa: E402
+from vickyhome_theme import CELEBRATION_THEMES, THEMES  # noqa: E402
+from vickyhome_util import _countdown_label, _format_rate, get_moon_phase, safe_tcl  # noqa: E402
 
 # Prefer IPv4 for outbound HTTPS because tailscale0 advertises an IPv6 address while ISP IPv6 is unreachable.
 _ORIG_GETADDRINFO = socket.getaddrinfo
@@ -76,11 +85,6 @@ def log_net_error(key, msg, min_interval=180):
     log_msg(f"{msg}{suffix}")
 
 # BMP text sanitizer for 32-bit Debian Tcl/Tk compatibility
-def safe_tcl(text):
-    if not isinstance(text, str):
-        text = str(text)
-    return "".join(c for c in text if ord(c) <= 0xFFFF)
-
 # ================= PATHS & LOGGING =================
 HOME_DIR = os.path.expanduser("~")
 CONFIG_PATH = os.path.join(HOME_DIR, "dashboard_config.json")
@@ -122,7 +126,7 @@ DEFAULT_CONFIG = {
     "temperature_unit": "C",
     "theme": "auto",
     "weather_accent": True,
-    "pages_enabled": ["main", "weather", "system", "sky", "flight"],
+    "pages_enabled": ["main", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
     "thought_categories": ["motivation", "discipline", "learning", "technology", "life", "tamil"],
@@ -138,7 +142,12 @@ DEFAULT_CONFIG = {
     "phone_control": {
         "enabled": True,
         "port": 8765,
-        "token": "CHANGE_ME_TOKEN"
+        "bind": "0.0.0.0",
+        "require_header_token": False,
+        "token": "CHANGE_ME_TOKEN",
+        "https_port": 0,
+        "certfile": "",
+        "keyfile": ""
     },
     "slideshow": {
         "interval_seconds": 15,
@@ -187,6 +196,11 @@ DEFAULT_CONFIG = {
         "username": "admin",
         "password": ""
     },
+    "metrics": {
+        "enabled": True,
+        "sample_seconds": 300,
+        "retention_days": 7,
+    },
     "flights": {
         "enabled": True,
         "radius_km": 10,
@@ -205,11 +219,11 @@ DEFAULT_CONFIG = {
 
 CONFIG_LOCK = threading.Lock()
 EVENTS_LOCK = threading.Lock()
-VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos")
-LEAN_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight")
+VALID_PAGE_KEYS = ("main", "weather", "system", "money", "sky", "flight", "photos", "security")
+LEAN_PAGE_KEYS = ("main", "sky", "flight")
 
 
-PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
+PAGE_KEY_MAP = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6, "security": 7}
 
 
 def enabled_page_indices(cfg=None):
@@ -301,6 +315,20 @@ def validate_config(cfg):
         if not isinstance(pc.get("require_header_token", False), bool):
             warn("phone_control.require_header_token must be true or false - ignored")
             pc.pop("require_header_token", None)
+        try:
+            hp = int(pc.get("https_port", 0) or 0)
+            if not 0 <= hp <= 65535:
+                raise ValueError
+        except (TypeError, ValueError):
+            warn(f"phone_control.https_port {pc.get('https_port')!r} is invalid - disabled")
+            pc["https_port"] = 0
+        if int(pc.get("https_port", 0) or 0) > 0:
+            for key in ("certfile", "keyfile"):
+                p = str(pc.get(key, "") or "")
+                if not p or not os.path.exists(p):
+                    warn(f"phone_control.{key} is missing - HTTPS listener disabled")
+                    pc["https_port"] = 0
+                    break
     elif pc is not None:
         warn("phone_control must be an object - using the default")
         cfg["phone_control"] = copy.deepcopy(DEFAULT_CONFIG["phone_control"])
@@ -496,14 +524,6 @@ def save_raw_events(events_list):
             return False
 
 
-def _countdown_label(days_left):
-    if days_left == 0:
-        return "TODAY"
-    if days_left == 1:
-        return "Tomorrow"
-    return f"in {days_left}d"
-
-
 def parse_upcoming_events(raw_events, today=None):
     if today is None:
         today = datetime.date.today()
@@ -627,9 +647,6 @@ except AttributeError:
     RESAMPLE_MODE = Image.ANTIALIAS
 
 # Shared media/RSS helpers live in vickyhome_media.py next to this file.
-_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
-if _HERE_DIR not in sys.path:
-    sys.path.insert(0, _HERE_DIR)
 import vickyhome_media  # noqa: E402
 
 vickyhome_media.configure(
@@ -657,173 +674,7 @@ ICON_URLS = {
 }
 
 # ================= THEMES =================
-THEMES = {
-    "day": {
-        "bg": "#0B1120",
-        "card_bg": "#151F32",
-        "card_border": "#22324F",
-        "fg": "#F8FAFC",
-        "fg_sub": "#94A3B8",
-        "accent": "#38BDF8",
-        "news_bg": "#070C16",
-        "alert_bg": "#DC2626"
-    },
-    "evening": {
-        "bg": "#121118",
-        "card_bg": "#1E1C27",
-        "card_border": "#312E40",
-        "fg": "#FAF5FF",
-        "fg_sub": "#A1A1AA",
-        "accent": "#F59E0B",
-        "news_bg": "#0B0A0F",
-        "alert_bg": "#DC2626"
-    },
-    "night": {
-        "bg": "#000000",
-        "card_bg": "#0A0A0A",
-        "card_border": "#1A1A1A",
-        "fg": "#E4E4E7",
-        "fg_sub": "#71717A",
-        "accent": "#D97706",
-        "news_bg": "#000000",
-        "alert_bg": "#991B1B"
-    },
-    "oled": {
-        "bg": "#000000",
-        "card_bg": "#05070B",
-        "card_border": "#142033",
-        "fg": "#F1F5F9",
-        "fg_sub": "#64748B",
-        "accent": "#38BDF8",
-        "news_bg": "#000000",
-        "alert_bg": "#7F1D1D"
-    }
-}
-
 # ================= EVENT & FESTIVAL CELEBRATION ENGINE (v3.0) =================
-CELEBRATION_THEMES = {
-    "newyear": {
-        "label": "New Year Fireworks",
-        "effect": "fireworks",
-        "bg": "#050816",
-        "card_bg": "#0E1530",
-        "card_border": "#FACC15",
-        "fg": "#FFFBEB",
-        "fg_sub": "#CBD5E1",
-        "accent": "#FACC15",
-        "news_bg": "#040610",
-        "alert_bg": "#B45309",
-        "banner_bg": "#1E1B4B",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#38BDF8", "#F472B6", "#34D399", "#FB923C", "#E879F9"],
-    },
-    "christmas": {
-        "label": "Christmas Snow",
-        "effect": "snow",
-        "bg": "#07140E",
-        "card_bg": "#10231B",
-        "card_border": "#DC2626",
-        "fg": "#F8FAFC",
-        "fg_sub": "#A7F3D0",
-        "accent": "#EF4444",
-        "news_bg": "#050E0A",
-        "alert_bg": "#991B1B",
-        "banner_bg": "#7F1D1D",
-        "banner_fg": "#FEF08A",
-        "colors": ["#FFFFFF", "#E0F2FE", "#BAE6FD", "#FDE047"],
-    },
-    "diwali": {
-        "label": "Diwali Fireworks",
-        "effect": "diya_fireworks",
-        "bg": "#14070D",
-        "card_bg": "#240F19",
-        "card_border": "#F59E0B",
-        "fg": "#FFFBEB",
-        "fg_sub": "#FDE68A",
-        "accent": "#F59E0B",
-        "news_bg": "#0C0408",
-        "alert_bg": "#B45309",
-        "banner_bg": "#451A03",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#FB923C", "#F59E0B", "#F43F5E", "#FEF08A"],
-    },
-    "pongal": {
-        "label": "Pongal Harvest",
-        "effect": "confetti",
-        "bg": "#0B160C",
-        "card_bg": "#152617",
-        "card_border": "#F59E0B",
-        "fg": "#FEFCE8",
-        "fg_sub": "#BBF7D0",
-        "accent": "#FBBF24",
-        "news_bg": "#070F08",
-        "alert_bg": "#B45309",
-        "banner_bg": "#14532D",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#34D399", "#FB923C", "#FEF08A", "#4ADE80"],
-    },
-    "tricolor": {
-        "label": "National Tricolor",
-        "effect": "tricolor",
-        "bg": "#07101F",
-        "card_bg": "#101E36",
-        "card_border": "#FB923C",
-        "fg": "#F8FAFC",
-        "fg_sub": "#CBD5E1",
-        "accent": "#FB923C",
-        "news_bg": "#050A14",
-        "alert_bg": "#C2410C",
-        "banner_bg": "#172554",
-        "banner_fg": "#FFFFFF",
-        "colors": ["#FF9933", "#FFFFFF", "#138808", "#38BDF8"],
-    },
-    "eid": {
-        "label": "Eid Starlight",
-        "effect": "stars",
-        "bg": "#051412",
-        "card_bg": "#0C2622",
-        "card_border": "#FBBF24",
-        "fg": "#F0FDFA",
-        "fg_sub": "#99F6E4",
-        "accent": "#FBBF24",
-        "news_bg": "#030D0B",
-        "alert_bg": "#0F766E",
-        "banner_bg": "#064E3B",
-        "banner_fg": "#FDE047",
-        "colors": ["#FDE047", "#5EEAD4", "#FFFFFF", "#FBBF24"],
-    },
-    "birthday": {
-        "label": "Birthday Confetti",
-        "effect": "confetti",
-        "bg": "#130A1C",
-        "card_bg": "#211230",
-        "card_border": "#F472B6",
-        "fg": "#FDF4FF",
-        "fg_sub": "#F5D0FE",
-        "accent": "#F472B6",
-        "news_bg": "#0B0611",
-        "alert_bg": "#BE185D",
-        "banner_bg": "#701A75",
-        "banner_fg": "#FEF08A",
-        "colors": ["#F472B6", "#FACC15", "#38BDF8", "#A78BFA", "#34D399"],
-    },
-    "festival": {
-        "label": "Festival Celebration",
-        "effect": "diya_fireworks",
-        "bg": "#140C08",
-        "card_bg": "#24160F",
-        "card_border": "#F59E0B",
-        "fg": "#FFFBEB",
-        "fg_sub": "#FDE68A",
-        "accent": "#F59E0B",
-        "news_bg": "#0C0704",
-        "alert_bg": "#B45309",
-        "banner_bg": "#451A03",
-        "banner_fg": "#FDE047",
-        "colors": ["#FACC15", "#FB923C", "#F472B6", "#38BDF8"],
-    },
-}
-
 VALID_CELEBRATION_MODES = ("auto", "off") + tuple(CELEBRATION_THEMES.keys())
 
 
@@ -1124,6 +975,97 @@ def compute_health_score(sys_stats, alerts_cfg=None):
     return score, grade, issues
 
 
+# ================= METRICS (Prometheus text + bounded history) =================
+METRICS_HISTORY_PATH = os.path.join(CACHE_DIR, "metrics_history.json")
+METRICS_LOCK = threading.Lock()
+
+
+def build_metrics_text(sys_stats, health_score=None):
+    """Prometheus text exposition (0.0.4) for the wall dashboard metrics."""
+    s = sys_stats or {}
+    svcs = s.get("services") or {}
+
+    def num(v):
+        try:
+            return f"{float(v):g}"
+        except (TypeError, ValueError):
+            return "0"
+
+    rows = [
+        ("vickyhome_cpu_percent", "CPU usage percent", num(s.get("cpu_percent", 0))),
+        ("vickyhome_cpu_temp_celsius", "CPU temperature in Celsius", num(s.get("cpu_temp", 0))),
+        ("vickyhome_cpu_cores", "CPU core count", num(s.get("cpu_cores", 0))),
+        ("vickyhome_ram_percent", "RAM usage percent", num(s.get("ram_percent", 0))),
+        ("vickyhome_ram_used_mb", "RAM used in MB", num(s.get("ram_used_mb", 0))),
+        ("vickyhome_ram_total_mb", "RAM total in MB", num(s.get("ram_total_mb", 0))),
+        ("vickyhome_ram_available_mb", "RAM available in MB", num(s.get("ram_avail_mb", 0))),
+        ("vickyhome_disk_percent", "Root filesystem usage percent", num(s.get("disk_percent", 0))),
+        ("vickyhome_disk_free_gb", "Root filesystem free GB", num(s.get("disk_free_gb", 0))),
+        ("vickyhome_net_rx_kbps", "Network receive KB per second", num(s.get("net_rx_kbs", 0))),
+        ("vickyhome_net_tx_kbps", "Network transmit KB per second", num(s.get("net_tx_kbs", 0))),
+        ("vickyhome_services_up", "Core services up", num(sum(1 for v in svcs.values() if v))),
+        ("vickyhome_services_down", "Core services down", num(sum(1 for v in svcs.values() if not v))),
+        ("vickyhome_health_score", "Unified server health score (0-100)", num(health_score if health_score is not None else 0)),
+    ]
+    lines = []
+    for name, help_txt, value in rows:
+        lines.append(f"# HELP {name} {help_txt}")
+        lines.append(f"# TYPE {name} gauge")
+        lines.append(f"{name} {value}")
+    return "\n".join(lines) + "\n"
+
+
+def _load_metrics_history():
+    try:
+        with open(METRICS_HISTORY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def append_metrics_sample(history, sample, interval_sec=300, retention_days=7):
+    """Pure: append sample if the last one is older than interval_sec; trim expired points."""
+    cutoff = sample["ts"] - retention_days * 86400
+    trimmed = [p for p in history if isinstance(p, dict) and p.get("ts", 0) >= cutoff]
+    if trimmed and sample["ts"] - trimmed[-1].get("ts", 0) < interval_sec:
+        return trimmed, False
+    trimmed.append(sample)
+    max_points = int(retention_days * 86400 / max(30, interval_sec)) + 10
+    return trimmed[-max_points:], True
+
+
+def record_metrics_sample(sys_stats):
+    """Persist a bounded CPU/RAM/disk/temp history sample for long-term graphs."""
+    m_cfg = CONFIG.get("metrics", {})
+    if not m_cfg.get("enabled", True):
+        return
+    try:
+        interval = max(30, int(m_cfg.get("sample_seconds", 300)))
+        retention = max(1.0, float(m_cfg.get("retention_days", 7)))
+    except (TypeError, ValueError):
+        interval, retention = 300, 7.0
+    sample = {
+        "ts": int(time.time()),
+        "cpu": round(float(sys_stats.get("cpu_percent", 0)), 1),
+        "ram": round(float(sys_stats.get("ram_percent", 0)), 1),
+        "disk": round(float(sys_stats.get("disk_percent", 0)), 1),
+        "temp": round(float(sys_stats.get("cpu_temp", 0)), 1),
+    }
+    with METRICS_LOCK:
+        new_hist, changed = append_metrics_sample(_load_metrics_history(), sample, interval, retention)
+        if not changed:
+            return
+        try:
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            tmp = f"{METRICS_HISTORY_PATH}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(new_hist, f)
+            os.replace(tmp, METRICS_HISTORY_PATH)
+        except Exception as e:
+            log_msg(f"Metrics history write error: {e}")
+
+
 def record_alert_event(kind, message, priority="info"):
     """Append an alert/event entry to the rolling in-memory history (max 25)."""
     entry = {
@@ -1134,6 +1076,13 @@ def record_alert_event(kind, message, priority="info"):
     }
     with STATE.lock:
         STATE.alert_history = [entry] + STATE.alert_history[:24]
+    if entry["priority"] == "urgent":
+        # Push the alert to subscribed phones (no-op until configured over HTTPS)
+        threading.Thread(
+            target=send_push_to_all,
+            args=(f"vickyhome: {entry['kind']}", entry["message"], "/"),
+            daemon=True,
+        ).start()
 
 
 def refresh_events_state():
@@ -1146,25 +1095,6 @@ def refresh_events_state():
     return merged
 
 # Moon phase calculation using BMP characters only
-def get_moon_phase(dt=None):
-    if dt is None:
-        dt = datetime.datetime.now()
-    diff = dt - datetime.datetime(2000, 1, 6, 18, 14)
-    days = diff.total_seconds() / 86400.0
-    phase_days = days % 29.53058867
-    index = int((phase_days / 29.53058867) * 8 + 0.5) % 8
-    phases = [
-        ("New Moon", "O"),
-        ("Waxing Crescent", ")"),
-        ("First Quarter", "(|"),
-        ("Waxing Gibbous", "(O"),
-        ("Full Moon", "(*)"),
-        ("Waning Gibbous", "O)"),
-        ("Last Quarter", "|)"),
-        ("Waning Crescent", "(")
-    ]
-    return phases[index]
-
 # ================= OFFLINE CACHE HELPERS =================
 def save_cache(name, data):
     try:
@@ -1702,14 +1632,6 @@ def _read_net_bytes():
         pass
     return rx_tot, tx_tot
 
-def _format_rate(kbs):
-    val = max(0.0, float(kbs or 0.0))
-    if val >= 1024.0:
-        return f"{val / 1024.0:.1f} MB/s"
-    if val >= 100.0:
-        return f"{int(round(val))} KB/s"
-    return f"{val:.1f} KB/s"
-
 def _get_lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -2079,6 +2001,10 @@ def system_stats_worker():
                         STATE.alerts.append("[ALERT] Internet connection down")
                 else:
                     STATE.alerts = [a for a in STATE.alerts if "Internet connection down" not in a]
+
+                sys_snapshot = dict(STATE.system)
+
+            record_metrics_sample(sys_snapshot)
 
             if inet_ms == "Offline" and not prev_inet_offline:
                 prev_inet_offline = True
@@ -3042,6 +2968,103 @@ def photo_manager_worker(img_width, img_height):
         time.sleep(sleep_sec)
 
 # ================= PHONE CONTROL HTTP SERVER =================
+# PWA push notifications (Web Push implemented in vickyhome_push.py).
+PUSH_KEYS_PATH = os.path.join(CACHE_DIR, "push_vapid.pem")
+PUSH_SUBS_PATH = os.path.join(CACHE_DIR, "push_subscriptions.json")
+_PUSH_LOCK = threading.Lock()
+
+SERVICE_WORKER_JS = """self.addEventListener("push", (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch (e) {}
+  event.waitUntil(self.registration.showNotification(data.title || "vickyhome", {
+    body: data.body || "",
+    data: { url: data.url || "/" },
+    tag: "vickyhome-alert"
+  }));
+});
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  event.waitUntil(clients.openWindow(event.notification.data.url || "/"));
+});
+"""
+
+
+def push_status():
+    return {
+        "available": vickyhome_push.push_available(),
+        "subscriptions": len(vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)),
+        "https": bool(CONFIG.get("phone_control", {}).get("https_port")),
+    }
+
+
+def send_push_to_all(title, body, url="/"):
+    """Notify every subscribed PWA (best effort, never raises). Returns the sent count."""
+    if not vickyhome_push.push_available():
+        return 0
+    sent = 0
+    with _PUSH_LOCK:
+        subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+        if not subs:
+            return 0
+        priv, _pub = vickyhome_push.load_or_create_vapid_keys(PUSH_KEYS_PATH)
+        kept = []
+        for sub in subs:
+            ok, status, _err = vickyhome_push.send_push(sub, title, body, url=url, vapid_priv=priv)
+            if ok:
+                sent += 1
+                kept.append(sub)
+            elif status in (404, 410):
+                continue  # expired subscription - drop it
+            else:
+                kept.append(sub)
+        if len(kept) != len(subs):
+            vickyhome_push.save_subscriptions(PUSH_SUBS_PATH, kept)
+    return sent
+
+
+# Live wall preview for the Phone Remote: capture the dashboard's own X display.
+_WALL_PREVIEW_LOCK = threading.Lock()
+_WALL_PREVIEW = {"ts": 0.0, "data": b"", "ctype": "image/jpeg"}
+
+
+def _capture_wall_png():
+    """Capture the current X display (the wall) as PNG bytes via ImageMagick `import`."""
+    try:
+        res = subprocess.run(
+            ["import", "-window", "root", "png:-"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8,
+        )
+    except FileNotFoundError:
+        return None, "ImageMagick 'import' not installed"
+    except Exception as e:
+        return None, str(e)
+    if res.returncode != 0 or not res.stdout:
+        lines = (res.stderr or b"").decode("utf-8", "ignore").strip().splitlines()
+        return None, (lines[-1] if lines else "capture failed")
+    return res.stdout, None
+
+
+def get_wall_preview(max_age=3.0):
+    """Return (image_bytes, content_type, error). Cached for max_age seconds."""
+    with _WALL_PREVIEW_LOCK:
+        if _WALL_PREVIEW["data"] and (time.time() - _WALL_PREVIEW["ts"]) < max_age:
+            return _WALL_PREVIEW["data"], _WALL_PREVIEW["ctype"], None
+    png, err = _capture_wall_png()
+    if png is None:
+        return None, None, err
+    try:
+        img = Image.open(BytesIO(png)).convert("RGB")
+        img.thumbnail((512, 512))
+        buf = BytesIO()
+        img.save(buf, "JPEG", quality=70)
+        data, ctype = buf.getvalue(), "image/jpeg"
+    except Exception:
+        data, ctype = png, "image/png"
+    with _WALL_PREVIEW_LOCK:
+        _WALL_PREVIEW.update(ts=time.time(), data=data, ctype=ctype)
+    return data, ctype, None
+
+
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -3119,6 +3142,17 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
 
+        if parsed.path == "/sw.js":
+            # Static service worker (no secrets) - browsers fetch it without a token.
+            raw = SERVICE_WORKER_JS.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+
         if parsed.path == "/icon.svg":
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
@@ -3146,6 +3180,53 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
+            return
+
+        if parsed.path == "/api/push/status":
+            st = push_status()
+            if st["available"]:
+                with _PUSH_LOCK:
+                    _priv, pub = vickyhome_push.load_or_create_vapid_keys(PUSH_KEYS_PATH)
+                st["public_key"] = pub
+            self._send_json(st)
+            return
+
+        if parsed.path == "/api/metrics":
+            with STATE.lock:
+                s_snap = dict(STATE.system)
+                h_score = STATE.health_score
+            body = build_metrics_text(s_snap, h_score).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if parsed.path == "/api/metrics/history":
+            params = urllib.parse.parse_qs(parsed.query)
+            try:
+                hours = max(1, min(168, int(params.get("hours", ["24"])[0])))
+            except (TypeError, ValueError):
+                hours = 24
+            with METRICS_LOCK:
+                hist = _load_metrics_history()
+            cutoff = time.time() - hours * 3600
+            self._send_json({"hours": hours, "samples": [p for p in hist if p.get("ts", 0) >= cutoff]})
+            return
+
+        if parsed.path == "/api/preview":
+            data, ctype, err = get_wall_preview()
+            if data is None:
+                self._send_json({"error": f"Wall preview unavailable ({err})"}, status=503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if parsed.path == "/manifest.json":
@@ -3221,7 +3302,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/status":
-            page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos"]
+            page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos", "Security"]
             with STATE.lock:
                 cur_p = STATE.active_page
                 s = dict(STATE.system)
@@ -3287,7 +3368,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
 
         manifest_href = "/manifest.json?" + urllib.parse.urlencode({"token": token})
         js_token = json.dumps(token)
-        _page_names = {0: "Main", 1: "Weather", 2: "System", 3: "Money", 4: "Sky Dome", 5: "Flight Radar", 6: "Server Photos"}
+        _page_names = {0: "Main", 1: "Weather", 2: "System", 3: "Money", 4: "Sky Dome", 5: "Flight Radar", 6: "Server Photos", 7: "Security"}
         slide_btns = "".join(
             f'<button id="pg{p}" onclick="setPage({p})">{i + 1}. {_page_names.get(p, p)}</button>'
             for i, p in enumerate(enabled_page_indices())
@@ -3401,6 +3482,19 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     </div>
 
     <div class="card">
+      <h2>Live Wall Preview <span id="pvLbl" style="color:#64748B;font-size:0.72rem;">auto 5s</span></h2>
+      <img id="pvImg" alt="wall preview" style="width:100%;border-radius:10px;border:1px solid #1E293B;background:#050912;min-height:120px;" />
+    </div>
+
+    <div class="card">
+      <h2>Notifications <span id="pushLbl" style="color:#64748B;font-size:0.72rem;">--</span></h2>
+      <div class="btn-row">
+        <button class="btn-green" onclick="enablePush()">Enable Push</button>
+        <button class="btn-muted" onclick="testPush()">Test</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>Slide Switcher <span id="rotState" style="color:#FBBF24;font-size:0.72rem;"></span></h2>
       <div class="page-grid">
         {slide_btns}
@@ -3410,48 +3504,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button id="btnPlay" class="btn-green" onclick="setRotationPaused(false)">&#9654; Play</button>
         <button id="btnPause" class="btn-amber" onclick="setRotationPaused(true)">&#10074;&#10074; Pause</button>
         <button class="btn-muted" onclick="stepPage(1)">Next &gt;</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Banner Message</h2>
-      <input type="text" id="msgText" placeholder="e.g. Dinner is ready!" />
-      <div class="btn-row" style="margin-top:8px;">
-        <select id="msgPrio">
-          <option value="info" selected>Info</option>
-          <option value="warn">Warning</option>
-          <option value="urgent">Urgent</option>
-        </select>
-        <select id="msgDur">
-          <option value="30">30 sec</option>
-          <option value="60" selected>1 min</option>
-          <option value="300">5 mins</option>
-          <option value="900">15 mins</option>
-        </select>
-        <button onclick="sendMsg()">Show</button>
-        <button class="btn-muted" onclick="clearMsg()">Clear</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Display, Theme &amp; Brightness <span id="briLbl" style="color:#38BDF8;">100%</span></h2>
-      <div class="range-wrap">
-        <span style="font-size:0.8rem;color:#94A3B8;">20%</span>
-        <input type="range" id="briSlider" min="20" max="100" step="5" value="100" oninput="document.getElementById('briLbl').textContent=this.value+'%'" onchange="setBrightness(this.value/100)" />
-        <span style="font-size:0.8rem;color:#94A3B8;">100%</span>
-      </div>
-      <div class="btn-row" style="margin-top:10px;">
-        <button class="btn-muted" onclick="setTheme('auto')">Auto</button>
-        <button class="btn-muted" onclick="setTheme('day')">Day</button>
-        <button class="btn-muted" onclick="setTheme('evening')">Evening</button>
-        <button class="btn-muted" onclick="setTheme('night')">Night</button>
-        <button class="btn-muted" onclick="setTheme('oled')">OLED</button>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <button class="btn-muted" onclick="toggleTimeFmt()">12h / 24h</button>
-        <button id="btnSleep" class="btn-muted" onclick="toggleNightSleep()">Night Clock</button>
-        <button class="btn-green" onclick="toggleMap()">Flight Map</button>
-        <button class="btn-amber" onclick="toggleSky()">Sky Dome</button>
       </div>
     </div>
 
@@ -3468,22 +3520,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button class="btn-muted" onclick="setCelebration('tricolor')">Tricolor</button>
         <button class="btn-muted" onclick="setCelebration('birthday')">Birthday</button>
         <button class="btn-red" onclick="setCelebration('off')">Off</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Countdown Timer <span id="tmrLbl" style="color:#FBBF24;"></span></h2>
-      <div class="btn-row">
-        <button onclick="setTimer(60)">1m</button>
-        <button onclick="setTimer(300)">5m</button>
-        <button onclick="setTimer(600)">10m</button>
-        <button onclick="setTimer(900)">15m</button>
-        <button onclick="setTimer(1800)">30m</button>
-      </div>
-      <div class="btn-row" style="margin-top:8px;">
-        <input type="number" id="customMin" min="1" max="180" placeholder="Custom mins" />
-        <button onclick="setCustomTimer()">Start</button>
-        <button class="btn-red" onclick="cancelTimer()">Cancel</button>
       </div>
     </div>
 
@@ -3527,7 +3563,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
       <h2>Live Dashboard Settings</h2>
       <div class="field-row"><label>Location Name</label><input type="text" id="cfgLoc" /></div>
       <div class="field-row"><label>Temperature Unit</label><select id="cfgUnit"><option value="C">Celsius (C)</option><option value="F">Fahrenheit (F)</option></select></div>
-      <div class="field-row"><label>Theme Mode</label><select id="cfgTheme"><option value="auto">Auto</option><option value="day">Day</option><option value="evening">Evening</option><option value="night">Night</option><option value="oled">OLED</option></select></div>
       <div class="field-row"><label>Main Slide Cycle (sec)</label><input type="number" id="cfgCycle" min="15" max="3600" /></div>
       <div class="field-row"><label>Extra Slide Duration (sec)</label><input type="number" id="cfgExtra" min="5" max="300" /></div>
       <div class="field-row"><label>Photo Interval (sec)</label><input type="number" id="cfgPhoto" min="4" max="600" /></div>
@@ -3584,31 +3619,12 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     if (name === "alerts") loadLogs();
     if (name === "cfg") loadConfig();
   }}
-  function sendMsg() {{
-    const val = document.getElementById("msgText").value.trim();
-    const dur = parseInt(document.getElementById("msgDur").value || "60", 10);
-    const prio = document.getElementById("msgPrio").value || "info";
-    if (val) postApi("message", {{text: val, duration: dur, priority: prio}});
-  }}
-  function clearMsg() {{ postApi("message/clear", {{}}); }}
   function setPage(n) {{ postApi("page", {{page: n}}); }}
   function stepPage(d) {{ postApi("page/step", {{delta: d}}); }}
   function skipPhoto() {{ postApi("photo/skip", {{}}); }}
   function togglePause() {{ postApi("rotate/toggle", {{}}); }}
   function setRotationPaused(want) {{ postApi("rotate/set", {{paused: !!want}}); }}
-  function toggleMap() {{ postApi("flights/toggle", {{}}); }}
-  function toggleSky() {{ postApi("sky/toggle", {{}}); }}
-  function toggleTimeFmt() {{ postApi("time_format", {{}}); }}
-  function toggleNightSleep() {{ postApi("night_sleep", {{}}); }}
-  function setTheme(t) {{ postApi("theme", {{theme: t}}); }}
   function setCelebration(m) {{ postApi("celebration", {{mode: m}}); }}
-  function setTimer(secs) {{ postApi("timer", {{seconds: secs}}); }}
-  function setCustomTimer() {{
-    const m = parseInt(document.getElementById("customMin").value || "0", 10);
-    if (m > 0) setTimer(m * 60);
-  }}
-  function cancelTimer() {{ postApi("timer/cancel", {{}}); }}
-  function setBrightness(b) {{ postApi("brightness", {{level: b}}); }}
 
   function loadEvents() {{
     fetch(apiUrl("events")).then(r => r.json()).then(d => {{
@@ -3663,7 +3679,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
       const sl = c.slideshow || {{}};
       document.getElementById("cfgLoc").value = c.location_name || "";
       document.getElementById("cfgUnit").value = c.temperature_unit || "C";
-      document.getElementById("cfgTheme").value = c.theme || "auto";
       document.getElementById("cfgCycle").value = c.page_cycle_seconds || 180;
       document.getElementById("cfgExtra").value = c.extra_page_display_seconds || 15;
       document.getElementById("cfgPhoto").value = sl.interval_seconds || 15;
@@ -3677,7 +3692,6 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     const payload = {{
       location_name: document.getElementById("cfgLoc").value.trim(),
       temperature_unit: document.getElementById("cfgUnit").value,
-      theme: document.getElementById("cfgTheme").value,
       page_cycle_seconds: parseInt(document.getElementById("cfgCycle").value || "180", 10),
       extra_page_display_seconds: parseInt(document.getElementById("cfgExtra").value || "15", 10),
       time_format_24h: document.getElementById("cfg24h").checked,
@@ -3730,19 +3744,8 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         document.getElementById("rotState").textContent = d.rotation_paused ? "PAUSED" : "PLAYING";
         document.getElementById("btnPlay").style.opacity = d.rotation_paused ? "1" : "0.65";
         document.getElementById("btnPause").style.opacity = d.rotation_paused ? "0.65" : "1";
-        document.getElementById("btnSleep").textContent = d.night_sleep ? "Wake Screen" : "Night Clock";
         const celEl = document.getElementById("celLbl");
         if (celEl) celEl.textContent = (d.active_celebration || d.celebration_mode || "auto").toUpperCase();
-        const briPct = Math.round((d.brightness || 1.0) * 100);
-        document.getElementById("briSlider").value = briPct;
-        document.getElementById("briLbl").textContent = briPct + "%";
-        if (d.timer_remaining !== null && d.timer_remaining !== undefined) {{
-          const mm = Math.floor(d.timer_remaining / 60);
-          const ss = d.timer_remaining % 60;
-          document.getElementById("tmrLbl").textContent = String(mm).padStart(2, "0") + ":" + String(ss).padStart(2, "0");
-        }} else {{
-          document.getElementById("tmrLbl").textContent = "";
-        }}
 
         const row = document.getElementById("svcRow");
         const svcs = s.services || {{}};
@@ -3754,6 +3757,55 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
   }}
   refreshStatus();
   setInterval(refreshStatus, 5000);
+
+// Live wall preview - refresh the thumbnail of the current wall slide every 5s
+function refreshPreview() {{
+  const img = document.getElementById('pvImg');
+  img.src = '/api/preview?token=' + encodeURIComponent(token) + '&t=' + Date.now();
+}}
+document.getElementById('pvImg').onerror = function() {{
+  document.getElementById('pvLbl').textContent = 'unavailable';
+}};
+document.getElementById('pvImg').onload = function() {{
+  document.getElementById('pvLbl').textContent = 'auto 5s';
+}};
+setInterval(refreshPreview, 5000);
+refreshPreview();
+
+// Web Push notifications (requires HTTPS + browser support)
+function pushSupported() {{
+  return "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext;
+}}
+function urlB64ToUint8Array(base64) {{
+  const padding = "=".repeat((4 - base64.length % 4) % 4);
+  const raw = atob((base64 + padding).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}}
+async function refreshPushLbl() {{
+  const el = document.getElementById("pushLbl");
+  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; return; }}
+  try {{
+    const d = await (await fetch(apiUrl("push/status"))).json();
+    el.textContent = d.subscriptions + " device(s)";
+  }} catch (e) {{ el.textContent = "--"; }}
+}}
+async function enablePush() {{
+  if (!pushSupported()) {{ showToast("Push needs HTTPS on this page"); return; }}
+  try {{
+    const reg = await navigator.serviceWorker.register("/sw.js");
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {{ showToast("Notifications blocked"); return; }}
+    const st = await (await fetch(apiUrl("push/status"))).json();
+    const sub = await reg.pushManager.subscribe({{
+      userVisibleOnly: true,
+      applicationServerKey: urlB64ToUint8Array(st.public_key)
+    }});
+    postApi("push/subscribe", sub.toJSON(), refreshPushLbl);
+  }} catch (e) {{ showToast("Push setup failed: " + e); }}
+}}
+function testPush() {{ postApi("push/test", {{}}); }}
+setInterval(refreshPushLbl, 30000);
+refreshPushLbl();
 </script>
 </body>
 </html>
@@ -3918,6 +3970,14 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
             elif endpoint == "flights/toggle":
                 STATE.flight_map_toggle_req = True
                 resp = {"status": "Toggled flight map"}
+            elif endpoint == "push/subscribe":
+                ok_p, msg_p, count_p = vickyhome_push.add_subscription(PUSH_SUBS_PATH, data)
+                resp = {"status": f"{msg_p} ({count_p})"} if ok_p else {"error": msg_p}
+            elif endpoint == "push/test":
+                sent_p = send_push_to_all("vickyhome test", "Push notifications are working!", "/")
+                resp = {"status": f"Sent to {sent_p} device(s)"} if sent_p else {
+                    "error": "No push devices (enable notifications on the Phone Remote over HTTPS)"
+                }
             elif endpoint == "flights/radius":
                 try:
                     if data.get("step") is not None:
@@ -3962,6 +4022,25 @@ def start_phone_server():
     pc = CONFIG.get("phone_control", {})
     port = pc.get("port", 8765)
     bind = str(pc.get("bind", "0.0.0.0") or "0.0.0.0")
+
+    # Optional HTTPS listener (needed for PWA push notifications / service worker).
+    https_port = int(pc.get("https_port", 0) or 0)
+    certfile = str(pc.get("certfile", "") or "")
+    keyfile = str(pc.get("keyfile", "") or "")
+    if https_port and certfile and keyfile and os.path.exists(certfile) and os.path.exists(keyfile):
+        def _https_loop():
+            try:
+                server = _ThreadingHTTPServer((bind, https_port), PhoneControlHandler)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.load_cert_chain(certfile, keyfile)
+                server.socket = ctx.wrap_socket(server.socket, server_side=True)
+                log_msg(f"Phone control HTTPS running on {bind}:{https_port}")
+                server.serve_forever()
+            except Exception as e:
+                log_msg(f"Phone control HTTPS error: {e}")
+
+        threading.Thread(target=_https_loop, daemon=True).start()
+
     try:
         server = _ThreadingHTTPServer((bind, port), PhoneControlHandler)
         log_msg(f"Phone control server running on {bind}:{port}")
@@ -4272,7 +4351,7 @@ class DashboardApp:
         root.bind("<R>", lambda e: self.reload_live_config(from_disk=True))
         root.bind("<e>", lambda e: self.cycle_celebration())
         root.bind("<E>", lambda e: self.cycle_celebration())
-        for num_i in range(1, 8):
+        for num_i in range(1, 10):
             root.bind(f"<KeyPress-{num_i}>", lambda e, n=num_i: self._on_num_key(n))
         root.bind("<Key>", lambda e: self.on_any_keypress(e))
 
@@ -4356,7 +4435,7 @@ class DashboardApp:
         self.page_dots_frame = tk.Frame(self.header_frame, bg="#070C16")
         self.page_dots_frame.pack(side=tk.RIGHT, padx=(6, 4))
         self.page_dot_labels = []
-        for idx_dot in range(7):
+        for idx_dot in range(8):
             dl = tk.Label(
                 self.page_dots_frame, text="\u25cf", font=("DejaVu Sans", 8),
                 bg="#070C16", fg="#334155", padx=2, cursor="hand2"
@@ -4455,6 +4534,9 @@ class DashboardApp:
 
         self.page_photos = tk.Frame(self.content_frame, bg="#060D1A", width=self.screen_w, height=self.top_h)
         self.build_page_photos()
+
+        self.page_security = tk.Frame(self.content_frame, bg=self.theme["bg"], width=self.screen_w, height=self.top_h)
+        self.build_page_security()
 
         # 3. Bottom News
         self.news_bar = ModernNewsBar(self.root, width=self.screen_w, height=self.news_h, theme=self.theme)
@@ -4647,6 +4729,43 @@ class DashboardApp:
         )
         self.photos_canvas.place(x=0, y=0)
         self.photos_canvas.bind("<Button-1>", self._on_photos_canvas_click)
+
+    # ---------------- PAGE 8: SECURITY CAMERA (OPT-IN SLIDE) ----------------
+    def build_page_security(self):
+        self._sec_page_last = 0.0
+        self._sec_snap_mtime = None
+        self._sec_snap_photo = None
+
+        self.c_sec_status = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_status.place(x=14, y=8, width=440, height=140)
+        self._themed_cards.append(self.c_sec_status)
+        t_sec = tk.Label(self.c_sec_status, text="SECURITY CAMERA", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_sec.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_sec)
+        self.lbl_sec_mode = tk.Label(self.c_sec_status, text="Mode: --", font=("DejaVu Sans", 16, "bold"), bg=self.theme["card_bg"], fg=self.theme["fg"])
+        self.lbl_sec_mode.pack(anchor="w", padx=12)
+        self.lbl_sec_cam = tk.Label(self.c_sec_status, text="Camera: --", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
+        self.lbl_sec_cam.pack(anchor="w", padx=12, pady=1)
+        self.lbl_sec_counts = tk.Label(self.c_sec_status, text="Events: --", font=("DejaVu Sans", 10), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
+        self.lbl_sec_counts.pack(anchor="w", padx=12, pady=1)
+
+        self.c_sec_events = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_events.place(x=14 + 440 + 7, y=8, width=self.screen_w - 475, height=140)
+        self._themed_cards.append(self.c_sec_events)
+        t_sec_ev = tk.Label(self.c_sec_events, text="RECENT EVENTS", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_sec_ev.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_sec_ev)
+        self.sec_ev_container = tk.Frame(self.c_sec_events, bg=self.theme["card_bg"])
+        self.sec_ev_container.pack(fill=tk.BOTH, expand=True, padx=12, pady=2)
+
+        self.c_sec_snap = tk.Frame(self.page_security, bg=self.theme["card_bg"], bd=1, highlightbackground=self.theme["card_border"], highlightthickness=1)
+        self.c_sec_snap.place(x=14, y=156, width=self.screen_w - 28, height=self.top_h - 168)
+        self._themed_cards.append(self.c_sec_snap)
+        t_snap = tk.Label(self.c_sec_snap, text="LAST ALERT SNAPSHOT", font=("DejaVu Sans", 10, "bold"), bg=self.theme["card_bg"], fg=self.theme["accent"])
+        t_snap.pack(anchor="w", padx=12, pady=(6, 2))
+        self._themed_titles.append(t_snap)
+        self.sec_snap_canvas = tk.Canvas(self.c_sec_snap, bg="#050912", highlightthickness=0)
+        self.sec_snap_canvas.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
 
     # ---------------- PAGE 2: WEATHER DETAIL ----------------
     def build_page_weather(self):
@@ -5026,7 +5145,7 @@ class DashboardApp:
         self.page_dots_frame.config(bg=hdr_bg)
         self.lbl_header_status.config(bg=hdr_bg, fg="#FFFFFF" if active_msg else "#94A3B8")
 
-        page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos"]
+        page_names = ["Main", "Weather", "System", "Money", "Sky Dome", "Flight Radar", "Server Photos", "Security"]
         cur_p = page_names[STATE.active_page] if 0 <= STATE.active_page < len(page_names) else "Main"
         paused_tag = " [PAUSED]" if STATE.rotation_paused else ""
         with STATE.lock:
@@ -5118,6 +5237,8 @@ class DashboardApp:
 
         if STATE.active_page == 1:
             self.hourly_canvas.draw_chart(w.get("hourly", []), self.theme)
+        if STATE.active_page == 7 and (time.time() - getattr(self, "_sec_page_last", 0.0)) >= 5:
+            self.update_security_page_ui()
 
         with STATE.lock:
             events = list(STATE.events)
@@ -6319,7 +6440,7 @@ class DashboardApp:
     def update_page_rotation(self):
         cycle_sec = CONFIG.get("page_cycle_seconds", 180)
         disp_sec = CONFIG.get("extra_page_display_seconds", 15)
-        page_map = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6}
+        page_map = {"main": 0, "weather": 1, "system": 2, "money": 3, "sky": 4, "flight": 5, "photos": 6, "security": 7}
         enabled = [page_map[k] for k in CONFIG.get("pages_enabled", ["main", "weather", "system", "money", "sky", "flight"]) if page_map.get(k, 0) != 0]
         if not enabled:
             enabled = [1, 2, 3, 4, 5, 6]
@@ -6346,7 +6467,7 @@ class DashboardApp:
         self.root.after(1000, self.update_page_rotation)
 
     def set_page(self, page_num):
-        page_num = int(page_num) % 7
+        page_num = int(page_num) % 8
         with STATE.lock:
             prev_p = STATE.active_page
             if prev_p == 5 and page_num != 5 and self._flight_auto_active:
@@ -6381,6 +6502,7 @@ class DashboardApp:
         self.page_sky.place_forget()
         self.page_flight.place_forget()
         self.page_photos.place_forget()
+        self.page_security.place_forget()
 
         if page_num == 0:
             self.page_main.place(x=0, y=0)
@@ -6403,6 +6525,86 @@ class DashboardApp:
         elif page_num == 6:
             self.page_photos.place(x=0, y=0)
             self.update_server_photos_slide(advance=True)
+        elif page_num == 7:
+            self.page_security.place(x=0, y=0)
+            self.update_security_page_ui()
+
+    def update_security_page_ui(self):
+        """Refresh the Security slide (status, recent events, last alert snapshot)."""
+        self._sec_page_last = time.time()
+        state = {}
+        try:
+            with open(SECURITY_STATE_FILE, "r", encoding="utf-8") as f:
+                st = json.load(f)
+            state = st if isinstance(st, dict) else {}
+        except Exception:
+            state = {}
+
+        armed = bool(STATE.system.get("security_armed", False))
+        self.lbl_sec_mode.config(
+            text="Mode: ARMED (monitoring)" if armed else "Mode: Standby",
+            fg="#EF4444" if armed else self.theme["fg"],
+        )
+        cams = sorted(glob.glob("/dev/v4l/by-id/*-video-index0")) or sorted(glob.glob("/dev/video*"))
+        if cams:
+            self.lbl_sec_cam.config(
+                text=safe_tcl(f"Camera: {os.path.basename(cams[0])} ({os.path.realpath(cams[0])})")
+            )
+        else:
+            self.lbl_sec_cam.config(text="Camera: not detected")
+        self.lbl_sec_counts.config(
+            text=safe_tcl(
+                f"Total events: {state.get('total_events', 0)} "
+                f"(person {state.get('person_events', 0)}, motion {state.get('motion_events', 0)})"
+            )
+        )
+
+        for widget in self.sec_ev_container.winfo_children():
+            widget.destroy()
+        recent = (state.get("recent_events") or [])[-3:]
+        if recent:
+            for ev in reversed(recent):
+                row = tk.Frame(self.sec_ev_container, bg=self.theme["card_bg"])
+                row.pack(fill=tk.X, pady=1)
+                tk.Label(
+                    row, text=str(ev.get("type", "?")), font=("DejaVu Sans", 8, "bold"),
+                    bg="#DC2626" if ev.get("type") == "PERSON" else "#0284C7", fg="white", padx=5,
+                ).pack(side=tk.LEFT)
+                tk.Label(
+                    row, text=safe_tcl(f" {str(ev.get('ts', ''))[-8:]}  {str(ev.get('detail', ''))[:52]}"),
+                    font=("DejaVu Sans", 9), bg=self.theme["card_bg"], fg=self.theme["fg"],
+                ).pack(side=tk.LEFT)
+        else:
+            tk.Label(
+                self.sec_ev_container, text="No security events recorded yet",
+                font=("DejaVu Sans", 9), bg=self.theme["card_bg"], fg=self.theme["fg_sub"],
+            ).pack(anchor="w", pady=4)
+
+        # Last alert snapshot (written by the Telegram bot) - reload only when it changes
+        snap_path = os.path.join(os.path.dirname(SECURITY_STATE_FILE), "last_snapshot.jpg")
+        try:
+            mtime = os.path.getmtime(snap_path) if os.path.exists(snap_path) else None
+        except OSError:
+            mtime = None
+        if mtime != self._sec_snap_mtime:
+            self._sec_snap_mtime = mtime
+            self.sec_snap_canvas.delete("all")
+            self._sec_snap_photo = None
+            if mtime is not None:
+                try:
+                    cw = max(200, self.screen_w - 60)
+                    ch = max(120, self.top_h - 220)
+                    img = Image.open(snap_path).convert("RGB")
+                    img = ImageOps.contain(img, (cw, ch), method=RESAMPLE_MODE)
+                    self._sec_snap_photo = ImageTk.PhotoImage(img)
+                    self.sec_snap_canvas.create_image(cw // 2 + 14, ch // 2 + 8, image=self._sec_snap_photo)
+                except Exception as e:
+                    log_msg(f"Security snapshot display error: {e}")
+            if mtime is None:
+                self.sec_snap_canvas.create_text(
+                    self.screen_w // 2, (self.top_h - 168) // 2, text="No alert snapshot yet",
+                    fill="#475569", font=("DejaVu Sans", 12, "bold"),
+                )
 
     def step_flight_radius(self, direction):
         ok, msg, _km = apply_flight_radius(step=direction)

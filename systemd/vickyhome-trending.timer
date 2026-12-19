@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly GitHub Trending Digest Timer (Sunday 09:00)
+
+[Timer]
+OnCalendar=Sun 09:00
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

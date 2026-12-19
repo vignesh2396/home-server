@@ -7,10 +7,12 @@ import base64
 from collections import Counter, deque
 import datetime
 import glob
+import html
 import json
 import math
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,6 +23,35 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+
+_HERE_DIR = os.path.dirname(os.path.abspath(__file__))
+if _HERE_DIR not in sys.path:
+    sys.path.insert(0, _HERE_DIR)
+import vickyhome_news  # noqa: E402
+from vickyhome_news import (  # noqa: E402
+    DEFAULT_TECH_NEWS_FEEDS,
+    GITHUB_TRENDING_FEEDS,
+    TECH_NEWS_CONFIG_PATH,
+    TECH_NEWS_MAX_SEEN,
+    TECH_NEWS_SETTINGS_PATH,
+    TECH_NEWS_STATE_PATH,
+    _pick_balanced,
+    _trending_blocked,
+    _trending_from_items,
+    cmd_technews,
+    collect_tech_news,
+    fetch_tech_news_items,
+    fetch_trending_repos,
+    format_technews_digest,
+    format_trending_digest,
+    load_news_seen,
+    load_news_settings,
+    load_tech_news_feeds,
+    parse_feed_xml,
+    parse_hour_range,
+    save_news_seen,
+    save_news_settings,
+)
 
 # Lazy-load OpenCV & NumPy only when security motion monitoring is actually armed
 # (saves ~60 MB of permanent RSS RAM on a 1 GB Atom server during normal operation).
@@ -62,9 +93,7 @@ socket.getaddrinfo = _ipv4_first_getaddrinfo
 
 CONF_PATH = "/etc/vickyhome-tgbot.conf"
 OFFSET_PATH = "/var/lib/vickyhome-tgbot/offset"
-TECH_NEWS_CONFIG_PATH = "/etc/vickyhome-technews.json"
-TECH_NEWS_STATE_PATH = "/var/lib/vickyhome-tgbot/news_seen.json"
-TECH_NEWS_SETTINGS_PATH = "/var/lib/vickyhome-tgbot/news_settings.json"
+
 LOCAL_WEATHER_URL = (
     "https://api.open-meteo.com/v1/forecast"
     "?latitude=13.0827&longitude=80.2707"
@@ -136,6 +165,7 @@ BOT_COMMANDS = [
     {"command": "services", "description": "Running & failed services"},
     {"command": "adguard", "description": "AdGuard Home ad-blocking stats"},
     {"command": "technews", "description": "Latest Tech/AI/OSS news digest (hourly push)"},
+    {"command": "trending", "description": "Top GitHub repos of the week"},
     {"command": "top", "description": "Top CPU processes"},
     {"command": "clear", "description": "Clear AI conversation memory"},
     {"command": "help", "description": "Show available commands"},
@@ -170,6 +200,8 @@ def validate_conf(cfg):
             _conf_warn(key, f"unknown key '{key}' in {CONF_PATH} (typo?) - ignored")
     for key in (
         "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
+        "SECURITY_MOTION_IDLE_SECONDS", "SECURITY_MAX_CLIP_MINUTES", "SECURITY_SEGMENT_SECONDS",
+        "SECURITY_MIN_FREE_MB",
         "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     ):
         val = cfg.get(key, "")
@@ -737,6 +769,115 @@ def _frame_flat_ratio(frame):
         return 0.0
 
 
+# Known UVC modes tried largest-first when probing a camera's real capabilities.
+CAMERA_MODE_PROBE_SIZES = ((1920, 1080), (1280, 720), (960, 540), (800, 600), (640, 480), (320, 240))
+_CAMERA_CAPS_CACHE = {}
+CAMERA_PROBE_CACHE_PATH = "/var/lib/vickyhome-tgbot/camera_modes.json"
+CAMERA_PROBE_CACHE_TTL = 86400  # 24 h - re-probe when the camera may have changed
+
+
+def _probe_cache_read(device_path):
+    try:
+        with open(CAMERA_PROBE_CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        entry = data.get(device_path) if isinstance(data, dict) else None
+        if entry and time.time() - float(entry.get("ts", 0)) < CAMERA_PROBE_CACHE_TTL:
+            return [
+                (int(m[0]), int(m[1]))
+                for m in entry.get("modes", [])
+                if isinstance(m, (list, tuple)) and len(m) == 2
+            ]
+    except Exception:
+        pass
+    return None
+
+
+def _probe_cache_write(device_path, modes):
+    try:
+        data = {}
+        try:
+            with open(CAMERA_PROBE_CACHE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        data[device_path] = {"modes": [list(m) for m in modes], "ts": time.time()}
+        os.makedirs(os.path.dirname(CAMERA_PROBE_CACHE_PATH), exist_ok=True)
+        tmp = f"{CAMERA_PROBE_CACHE_PATH}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, CAMERA_PROBE_CACHE_PATH)
+    except Exception:
+        pass
+
+
+def probe_camera_capabilities(device_path):
+    """Return the (w, h) MJPG modes the device really delivers, largest first. Cached.
+
+    Results are cached in memory and on disk (24 h) so arming the security camera
+    does not re-open the device six times. Each mode is negotiated and a frame is
+    read; modes whose frames are corrupt (truncated USB transfers) are rejected -
+    so the result adapts to both the camera and the transport.
+    """
+    if device_path in _CAMERA_CAPS_CACHE:
+        return _CAMERA_CAPS_CACHE[device_path]
+    cached = _probe_cache_read(device_path)
+    if cached is not None:
+        _CAMERA_CAPS_CACHE[device_path] = cached
+        return cached
+    modes = []
+    if not _ensure_cv2():
+        _CAMERA_CAPS_CACHE[device_path] = modes
+        return modes
+    cap = None
+    try:
+        cap = cv2.VideoCapture(device_path, cv2.CAP_V4L2)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            for _w, _h in CAMERA_MODE_PROBE_SIZES:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, _w)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, _h)
+                ok, fr = cap.read()
+                if not ok or fr is None:
+                    continue
+                if _frame_flat_ratio(fr) >= BAD_FRAME_FLAT_RATIO:
+                    continue
+                modes.append((int(fr.shape[1]), int(fr.shape[0])))
+    except Exception as e:
+        print(f"[camera probe] {e}", file=sys.stderr, flush=True)
+    finally:
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+    modes = sorted(set(modes), reverse=True)
+    _CAMERA_CAPS_CACHE[device_path] = modes
+    if modes:
+        _probe_cache_write(device_path, modes)
+    return modes
+
+
+def parse_res_spec(spec):
+    """'1280x720' -> (1280, 720); 'auto'/'max'/empty/invalid -> None."""
+    m = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", str(spec or ""))
+    if not m:
+        return None
+    return max(160, int(m.group(1))), max(120, int(m.group(2)))
+
+
+def choose_stream_mode(modes, want_w=0, want_h=0, max_auto_width=1280):
+    """Pick a capture mode: the largest fitting the request, otherwise the auto cap."""
+    if not modes:
+        return (640, 480)
+    if want_w and want_h:
+        fit = [m for m in modes if m[0] <= want_w and m[1] <= want_h]
+        return fit[0] if fit else modes[-1]
+    auto = [m for m in modes if m[0] <= max_auto_width]
+    return auto[0] if auto else modes[-1]
+
+
 def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
     """Grab a JPEG from a V4L2 device via OpenCV/MJPG (robust against partial USB frames).
 
@@ -771,7 +912,7 @@ def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
                 if sc < 0.05:
                     break
             if best is not None and best_score < BAD_FRAME_FLAT_RATIO:
-                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                ok_enc, buf = cv2.imencode(".jpg", best, [cv2.IMWRITE_JPEG_QUALITY, 90])
                 if ok_enc:
                     return buf.tobytes(), None
             last_err = f"corrupt frames at {cap_w}x{cap_h} (flat ratio {best_score:.2f})"
@@ -786,7 +927,7 @@ def _cv2_capture_jpeg(device_path, width=1280, height=720, skip_frames=5):
     return None, last_err
 
 
-def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", skip_frames=10):
+def capture_snapshot(device=None, fallback_device=None, resolution="auto", skip_frames=10):
     if not SNAP_LOCK.acquire(blocking=False):
         return None, "Camera is already busy capturing a photo. Try again in a few seconds."
     try:
@@ -796,6 +937,11 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
         # Preferred path: OpenCV/MJPG (whole frames even on flaky USB links; also used by
         # the security monitor). fswebcam stays as fallback when OpenCV is unavailable.
         width, height = _parse_resolution(resolution)
+        if str(resolution).strip().lower() in ("auto", "max"):
+            # Dynamic: use the highest mode this camera + transport actually delivers
+            modes = probe_camera_capabilities(resolved)
+            if modes:
+                width, height = modes[0]
         cv_jpg, _cv_err = _cv2_capture_jpeg(resolved, width=width, height=height, skip_frames=max(3, skip_frames // 2))
         if cv_jpg:
             return cv_jpg, None
@@ -807,7 +953,7 @@ def capture_snapshot(device=None, fallback_device=None, resolution="1024x768", s
                     "-d",
                     resolved,
                     "-r",
-                    resolution,
+                    f"{width}x{height}",
                     "-S",
                     str(skip_frames),
                     "--no-banner",
@@ -1044,26 +1190,43 @@ def _stamp_security_frame(frame, label_text, bar_color=(24, 34, 52), boxes=None)
 
 
 class _ClipRecorder:
-    """Streams raw BGR frames directly to ffmpeg H.264 MP4 without buffering large arrays."""
+    """Streams raw BGR frames to ffmpeg H.264, optionally split into fixed-length segments.
 
-    def __init__(self, width=640, height=480, fps=6.0):
+    With segment_seconds > 0 ffmpeg's segment muxer writes part_001.mp4, part_002.mp4...
+    while recording continues, so finished parts can be sent as they complete.
+    """
+
+    def __init__(self, width=640, height=480, fps=6.0, segment_seconds=0):
         parent = SECURITY_WORK_DIR if os.path.isdir(SECURITY_WORK_DIR) else None
         self.tmpdir = tempfile.mkdtemp(prefix="secclip_", dir=parent)
-        self.mp4_path = os.path.join(self.tmpdir, "clip.mp4")
         self.fps = float(fps)
         self.width = int(width)
         self.height = int(height)
+        self.segment_seconds = max(0, int(segment_seconds))
+        self.out_pattern = os.path.join(self.tmpdir, "part_%03d.mp4")
         self.frame_count = 0
         self.closed = False
+        self._taken = set()
         cmd = [
             "ffmpeg", "-y", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
             "-s", f"{self.width}x{self.height}", "-r", f"{self.fps:.2f}",
             "-i", "-",
             "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "28",
-            "-pix_fmt", "yuv420p", "-movflags", "+faststart", self.mp4_path,
+            "-pix_fmt", "yuv420p",
         ]
+        if self.segment_seconds > 0:
+            # Force a keyframe at every segment boundary - the segment muxer can only
+            # split at keyframes (x264 otherwise emits one every ~10 s).
+            cmd += ["-force_key_frames", f"expr:gte(t,n_forced*{self.segment_seconds})"]
+            cmd += ["-f", "segment", "-segment_time", str(self.segment_seconds), "-reset_timestamps", "1"]
+        else:
+            cmd += ["-movflags", "+faststart"]
+        cmd.append(self.out_pattern)
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, shell=False)
+
+    def duration(self):
+        return self.frame_count / self.fps if self.fps > 0 else 0.0
 
     def write_frame(self, frame):
         if self.closed or not self.proc or self.proc.poll() is not None:
@@ -1075,10 +1238,24 @@ class _ClipRecorder:
         except Exception:
             return False
 
+    def take_ready_segments(self):
+        """Finished segment files not returned before - the one being written is kept back."""
+        try:
+            parts = sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4")))
+        except Exception:
+            return []
+        if self.segment_seconds > 0 and self.proc and self.proc.poll() is None:
+            parts = parts[:-1]
+        new_parts = [p for p in parts if p not in self._taken]
+        self._taken.update(new_parts)
+        return new_parts
+
     def finish(self):
+        """Stop ffmpeg and return (remaining segment paths, error or None)."""
         if self.closed:
-            return None, "clip already finalized"
+            return [], "clip already finalized"
         self.closed = True
+        err = None
         try:
             if self.proc.stdin:
                 try:
@@ -1090,28 +1267,86 @@ class _ClipRecorder:
                 except Exception:
                     pass
                 self.proc.stdin = None
-            _, err = self.proc.communicate(timeout=25)
-            if self.proc.returncode != 0 or not os.path.exists(self.mp4_path):
-                err_msg = (err or b"").decode("utf-8", "ignore").strip() or f"ffmpeg rc={self.proc.returncode}"
-                return None, err_msg
-            with open(self.mp4_path, "rb") as f:
-                data = f.read()
-            if len(data) < 512:
-                return None, "empty video clip"
-            return data, None
+            _, err_out = self.proc.communicate(timeout=25)
+            if self.proc.returncode != 0:
+                err = (err_out or b"").decode("utf-8", "ignore").strip() or f"ffmpeg rc={self.proc.returncode}"
         except Exception as e:
+            err = str(e)
             try:
                 self.proc.kill()
             except Exception:
                 pass
-            return None, str(e)
-        finally:
-            try:
-                if os.path.exists(self.mp4_path):
-                    os.remove(self.mp4_path)
-                os.rmdir(self.tmpdir)
-            except Exception:
-                pass
+        try:
+            parts = [p for p in sorted(glob.glob(os.path.join(self.tmpdir, "part_*.mp4"))) if p not in self._taken]
+        except Exception:
+            parts = []
+        self._taken.update(parts)
+        return parts, err
+
+    def cleanup(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+
+def _clip_should_stop(now_ts, start_ts, last_motion_ts, idle_sec, max_sec, fixed_end_ts=None):
+    """Pure: decide whether a security recording should stop now."""
+    if fixed_end_ts is not None:
+        return now_ts >= fixed_end_ts
+    if now_ts - start_ts >= max_sec:
+        return True
+    return (now_ts - max(start_ts, last_motion_ts)) >= idle_sec
+
+
+def _clip_disk_low(min_free_mb=500):
+    try:
+        return shutil.disk_usage(SECURITY_WORK_DIR).free < min_free_mb * 1024 * 1024
+    except Exception:
+        return False
+
+
+def _clip_caption_part(caption, part_no, dur=None):
+    """Caption for a video part: '[part 2] Security Clip ... · 121s'."""
+    cap = f"[part {part_no}] {caption}" if part_no else caption
+    if dur:
+        cap += f" \u00b7 {int(round(dur))}s"
+    return cap[:1024]
+
+
+CLIP_MAX_SEND_MB = 45.0
+
+
+def _clip_needs_reencode(size_bytes, limit_mb=CLIP_MAX_SEND_MB):
+    try:
+        return float(size_bytes) > float(limit_mb) * 1024 * 1024
+    except (TypeError, ValueError):
+        return False
+
+
+def _clip_reencode_attempts():
+    """(crf, scale factor or None) tried in order until a part fits Telegram's limit."""
+    return ((32, None), (34, 0.75), (36, 0.5))
+
+
+def _reencode_clip(src_path, dst_path, crf=32, scale_factor=None):
+    """Shrink a clip so Telegram accepts it. Returns dst_path on success or None."""
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error", "-i", src_path,
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+        "-crf", str(crf), "-pix_fmt", "yuv420p",
+    ]
+    if scale_factor:
+        cmd += ["-vf", f"scale=trunc(iw*{scale_factor}/2)*2:trunc(ih*{scale_factor}/2)*2"]
+    cmd += ["-movflags", "+faststart", dst_path]
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=240)
+        if res.returncode == 0 and os.path.exists(dst_path) and os.path.getsize(dst_path) >= 512:
+            return dst_path
+        print(
+            f"[clip re-encode failed] {(res.stderr or b'').decode('utf-8', 'ignore')[-160:]}",
+            file=sys.stderr, flush=True,
+        )
+    except Exception as e:
+        print(f"[clip re-encode error] {e}", file=sys.stderr, flush=True)
+    return None
 
 
 def _set_security_armed_flag(armed):
@@ -1187,6 +1422,13 @@ class SecurityMonitor:
         self._resolved_dev = ""
         self._cooldown_sec = 45
         self._clip_sec = 8
+        self._clip_mode = "until_motion_stops"
+        self._idle_sec = 10
+        self._max_clip_sec = 600
+        self._segment_sec = 120
+        self._min_free_mb = 500
+        self._clip_w = 640
+        self._clip_h = 480
 
     def is_armed(self):
         with self._lock:
@@ -1222,6 +1464,15 @@ class SecurityMonitor:
             self._resolved_dev = resolved
             self._cooldown_sec = max(15, int(cfg.get("SECURITY_COOLDOWN", 45) or 45))
             self._clip_sec = max(5, min(15, int(cfg.get("SECURITY_CLIP_SECONDS", 8) or 8)))
+            self._clip_mode = (
+                "fixed"
+                if str(cfg.get("SECURITY_CLIP_MODE", "until_motion_stops")).strip().lower() == "fixed"
+                else "until_motion_stops"
+            )
+            self._idle_sec = max(5, min(120, int(cfg.get("SECURITY_MOTION_IDLE_SECONDS", 10) or 10)))
+            self._max_clip_sec = max(60, min(1800, int(cfg.get("SECURITY_MAX_CLIP_MINUTES", 10) or 10) * 60))
+            self._segment_sec = max(0, min(600, int(cfg.get("SECURITY_SEGMENT_SECONDS", 120) or 0)))
+            self._min_free_mb = max(100, int(cfg.get("SECURITY_MIN_FREE_MB", 500) or 500))
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
             self._thread = threading.Thread(
@@ -1238,11 +1489,18 @@ class SecurityMonitor:
             return False, f"Failed to start security camera ({start_status['err']})."
 
         _set_security_armed_flag(True)
+        if self._clip_mode == "fixed":
+            clip_line = f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip"
+        else:
+            clip_line = (
+                f"- Alert Output: Instant JPEG + MP4 until {self._idle_sec}s idle "
+                f"(max {self._max_clip_sec // 60} min, parts of {self._segment_sec}s)"
+            )
         return True, (
             "Security Mode ENABLED\n\n"
-            f"- Camera: {cam['name']} ({resolved}, 640x480)\n"
+            f"- Camera: {cam['name']} ({resolved}, auto resolution)\n"
             "- Detection: OpenCV Motion + HOG Person\n"
-            f"- Alert Output: Instant JPEG + {self._clip_sec}s MP4 clip\n"
+            f"{clip_line}\n"
             f"- Cooldown: {self._cooldown_sec}s between alerts\n"
             "Send /security_off when you return home."
         )
@@ -1309,7 +1567,8 @@ class SecurityMonitor:
             if not cam:
                 return None, cam_err or NO_CAMERA_MSG
             resolved = cam["path"]
-            stream, fr, err = _open_security_stream(resolved, width=640, height=480, fps=None, max_frames=8, retries=2)
+            snap_w, snap_h = choose_stream_mode(probe_camera_capabilities(resolved))
+            stream, fr, err = _open_security_stream(resolved, width=snap_w, height=snap_h, fps=None, max_frames=8, retries=2)
             if stream is None or fr is None:
                 return None, f"Could not open security webcam ({resolved}: {err})."
             for _ in range(7):
@@ -1318,7 +1577,7 @@ class SecurityMonitor:
                     break
                 fr = tmp_fr
             stamped = _stamp_security_frame(fr, "SECURITY SNAPSHOT [ON-DEMAND]", bar_color=(15, 23, 42))
-            ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if not ok_enc:
                 return None, "Failed to encode snapshot JPEG."
             return buf.tobytes(), None
@@ -1364,10 +1623,14 @@ class SecurityMonitor:
             up_s = max(0, int(time.time() - self._started_at))
             up_txt = f"{up_s // 3600}h {(up_s % 3600) // 60}m" if up_s >= 3600 else f"{up_s // 60}m {up_s % 60}s"
             lines.append(f"Session: Active {up_txt} | Alerts this session: {self._session_events}")
-        lines.append(
-            f"Settings: Cooldown {max(15, int(cfg.get('SECURITY_COOLDOWN', 45) or 45))}s | "
-            f"Clip ~{max(5, min(15, int(cfg.get('SECURITY_CLIP_SECONDS', 8) or 8)))}s MP4 + JPEG"
-        )
+        if self._clip_mode == "fixed":
+            clip_txt = f"Clip ~{self._clip_sec}s MP4 + JPEG"
+        else:
+            clip_txt = (
+                f"Clip until {self._idle_sec}s idle (max {self._max_clip_sec // 60} min, "
+                f"parts of {self._segment_sec}s) MP4 + JPEG"
+            )
+        lines.append(f"Settings: Cooldown {self._cooldown_sec}s | {clip_txt}")
         lines.append(
             f"Total Logged Events: {st.get('total_events', 0)} "
             f"(Person: {st.get('person_events', 0)}, Motion: {st.get('motion_events', 0)})"
@@ -1387,39 +1650,96 @@ class SecurityMonitor:
         lines.append("Commands: /security_on | /security_off | /snapshot | /snap")
         return "\n".join(lines)
 
-    def _finalize_and_send_clip(self, recorder, token, chat_id, caption, target_dur):
-        mp4_bytes, err = recorder.finish()
-        if mp4_bytes:
+    def _send_clip_segment(self, token, chat_id, seg_path, caption, part_no):
+        """Send one finished video part, re-encoding it first when it exceeds the limit."""
+        send_path = seg_path
+        reenc_tmps = []
+        try:
+            if not os.path.exists(seg_path) or os.path.getsize(seg_path) < 512:
+                return False
+            # Too big for Telegram? Re-encode with lower quality/resolution instead of skipping.
+            for crf, scale in _clip_reencode_attempts():
+                if not _clip_needs_reencode(os.path.getsize(send_path)):
+                    break
+                dst = f"{seg_path}.re{crf}.mp4"
+                reenc_tmps.append(dst)
+                got = _reencode_clip(send_path, dst, crf=crf, scale_factor=scale)
+                if got:
+                    send_path = got
+            size_mb = os.path.getsize(send_path) / (1024.0 * 1024.0)
+            if _clip_needs_reencode(os.path.getsize(send_path)):
+                self._safe_send(
+                    token, chat_id, send_message,
+                    f"Security clip part {part_no} skipped: still {size_mb:.0f} MB after re-encoding.",
+                )
+                return False
+            dur = 0.0
+            try:
+                out = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                     "-of", "default=nw=1:nk=1", send_path],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+                ).stdout.decode("utf-8", "ignore").strip()
+                dur = float(out or 0)
+            except Exception:
+                dur = 0.0
+            with open(send_path, "rb") as f:
+                data = f.read()
             self._safe_send(
-                token,
-                chat_id,
-                send_video,
-                mp4_bytes,
-                caption=caption,
-                duration=max(1, int(round(target_dur))),
-                width=640,
-                height=480,
-                timeout=60,
+                token, chat_id, send_video, data,
+                caption=_clip_caption_part(caption, part_no, dur),
+                duration=max(1, int(round(dur))),
+                width=self._clip_w,
+                height=self._clip_h,
+                timeout=120,
             )
-        elif err:
+            return True
+        except Exception as e:
+            print(f"[security clip send error] {e}", file=sys.stderr, flush=True)
+            return False
+        finally:
+            for tmp in reenc_tmps + [seg_path]:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+
+    def _finalize_and_send_clip(self, recorder, token, chat_id, caption, part_start=1):
+        parts, err = recorder.finish()
+        if err:
             print(f"[security clip error] {err}", file=sys.stderr, flush=True)
+        for i, seg in enumerate(parts):
+            self._send_clip_segment(token, chat_id, seg, caption, part_start + i)
+        recorder.cleanup()
 
     def _monitor_loop(self, cfg, token, chat_id, resolved, ready_evt, start_status):
         fps = max(3.0, min(10.0, float(cfg.get("SECURITY_FPS", 6.0) or 6.0)))
         cooldown = self._cooldown_sec
         clip_sec = self._clip_sec
+        clip_mode = self._clip_mode
+        idle_sec = self._idle_sec
+        max_clip_sec = self._max_clip_sec
+        segment_sec = self._segment_sec
+        min_free_mb = self._min_free_mb
         min_area_small = max(180, int(cfg.get("SECURITY_MIN_AREA", 1800) or 1800) // 4)
+
+        # Dynamic resolution: probe what this camera + transport really delivers.
+        want = parse_res_spec(cfg.get("SECURITY_STREAM_RES", "auto"))
+        stream_w, stream_h = choose_stream_mode(probe_camera_capabilities(resolved), *(want or (0, 0)))
+        self._clip_w, self._clip_h = stream_w, stream_h
 
         stream = None
         recorder = None
         recorder_start_ts = 0.0
-        recorder_end_ts = 0.0
+        recorder_end_ts = None
         recorder_caption = ""
+        part_no = 1
+        last_motion_ts = 0.0
 
         with self._cam_lock:
             try:
                 stream, first_fr, open_err = _open_security_stream(
-                    resolved, width=640, height=480, fps=fps, retries=2
+                    resolved, width=stream_w, height=stream_h, fps=fps, retries=2
                 )
                 if stream is None or first_fr is None:
                     start_status["err"] = open_err or f"cannot open {resolved}"
@@ -1464,20 +1784,11 @@ class SecurityMonitor:
 
                     pre_buf.append((t_loop, frame.copy()))
 
-                    # Active clip recording phase
+                    # Active clip recording phase - write the frame only; the stop
+                    # decision happens after motion analysis so motion extends the clip.
                     if recorder is not None:
                         rec_fr = _stamp_security_frame(frame, "RECORDING SECURITY CLIP", bar_color=(127, 29, 29))
                         recorder.write_frame(rec_fr)
-                        if t_loop >= recorder_end_ts or self._stop_evt.is_set():
-                            rec_done = recorder
-                            cap_done = recorder_caption
-                            dur_done = max(2.0, t_loop - recorder_start_ts + 1.5)
-                            recorder = None
-                            threading.Thread(
-                                target=self._finalize_and_send_clip,
-                                args=(rec_done, token, chat_id, cap_done, dur_done),
-                                daemon=True,
-                            ).start()
 
                     # OpenCV motion + conditional HOG person detection
                     small = cv2.resize(frame, (320, 240))
@@ -1494,6 +1805,10 @@ class SecurityMonitor:
                     cnt_res = cv2.findContours(fg_bin, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                     contours = cnt_res[0] if len(cnt_res) == 2 else cnt_res[1]
 
+                    # Detection runs on a 320x240 resize; scale boxes back to the real
+                    # stream size (dynamic resolution: 640x480, 1280x720, ...).
+                    sx = frame.shape[1] / 320.0
+                    sy = frame.shape[0] / 240.0
                     motion_boxes = []
                     total_area = 0.0
                     for c in contours:
@@ -1502,11 +1817,12 @@ class SecurityMonitor:
                             continue
                         total_area += area
                         x, y, bw, bh = cv2.boundingRect(c)
-                        motion_boxes.append((x * 2, y * 2, bw * 2, bh * 2))
+                        motion_boxes.append((int(x * sx), int(y * sy), int(bw * sx), int(bh * sy)))
 
                     motion_frac = total_area / float(320 * 240)
                     if motion_boxes and motion_frac < 0.90:
                         motion_hits += 1
+                        last_motion_ts = t_loop
                     else:
                         motion_hits = 0
 
@@ -1528,7 +1844,7 @@ class SecurityMonitor:
                             for idx_r, (rx, ry, rw, rh) in enumerate(rects):
                                 wt = float(np.asarray(w_arr[idx_r]).item()) if idx_r < len(w_arr) else 1.0
                                 if wt >= 0.25:
-                                    person_boxes.append((int(rx) * 2, int(ry) * 2, int(rw) * 2, int(rh) * 2))
+                                    person_boxes.append((int(rx * sx), int(ry * sy), int(rw * sx), int(rh * sy)))
 
                         draw_boxes = []
                         for x, y, bw, bh in motion_boxes[:5]:
@@ -1556,6 +1872,15 @@ class SecurityMonitor:
                             daemon=True,
                         ).start()
                         if ok_jpg:
+                            try:
+                                # Keep the last alert frame for the Security wall slide
+                                snap_path = os.path.join(SECURITY_WORK_DIR, "last_snapshot.jpg")
+                                tmp_path = snap_path + ".tmp"
+                                with open(tmp_path, "wb") as f:
+                                    f.write(jpg_buf.tobytes())
+                                os.replace(tmp_path, snap_path)
+                            except Exception as se:
+                                print(f"[security snapshot save error] {se}", file=sys.stderr, flush=True)
                             threading.Thread(
                                 target=self._safe_send,
                                 args=(token, chat_id, send_photo, jpg_buf.tobytes()),
@@ -1566,16 +1891,50 @@ class SecurityMonitor:
                         _append_security_event(ev_type, detail_s, snapshot_sent=ok_jpg, clip_sec=clip_sec)
 
                         try:
-                            rec = _ClipRecorder(640, 480, fps=fps)
+                            rec = _ClipRecorder(frame.shape[1], frame.shape[0], fps=fps, segment_seconds=segment_sec)
                             for _, p_fr in list(pre_buf)[:-1]:
                                 rec.write_frame(_stamp_security_frame(p_fr, "PRE-EVENT BUFFER", bar_color=(30, 41, 59)))
                             rec.write_frame(annotated)
                             recorder = rec
                             recorder_start_ts = t_loop
-                            recorder_end_ts = t_loop + max(3.5, float(clip_sec) - 1.5)
-                            recorder_caption = f"Security Clip (~{clip_sec}s) | {ev_type} @ {ts_disp}"
+                            last_motion_ts = t_loop
+                            part_no = 1
+                            recorder_end_ts = (t_loop + max(3.5, float(clip_sec) - 1.5)) if clip_mode == "fixed" else None
+                            recorder_caption = f"Security Clip | {ev_type} @ {ts_disp}"
                         except Exception as e:
                             print(f"[security recorder start error] {e}", file=sys.stderr, flush=True)
+
+                    # Send finished video parts and decide whether the recording stops
+                    # (fixed duration, motion idle timeout, max length or low disk).
+                    if recorder is not None:
+                        for seg in recorder.take_ready_segments():
+                            threading.Thread(
+                                target=self._send_clip_segment,
+                                args=(token, chat_id, seg, recorder_caption, part_no),
+                                daemon=True,
+                            ).start()
+                            part_no += 1
+                        fixed_end = recorder_end_ts if clip_mode == "fixed" else None
+                        stop_now = self._stop_evt.is_set() or _clip_should_stop(
+                            t_loop, recorder_start_ts, last_motion_ts, idle_sec, max_clip_sec,
+                            fixed_end_ts=fixed_end,
+                        )
+                        if not stop_now and _clip_disk_low(min_free_mb):
+                            stop_now = True
+                            self._safe_send(
+                                token, chat_id, send_message,
+                                f"Security recording stopped: free disk below {min_free_mb} MB.",
+                            )
+                        if stop_now:
+                            rec_done = recorder
+                            cap_done = recorder_caption
+                            p_no = part_no
+                            recorder = None
+                            threading.Thread(
+                                target=self._finalize_and_send_clip,
+                                args=(rec_done, token, chat_id, cap_done, p_no),
+                                daemon=True,
+                            ).start()
             except Exception as e:
                 print(f"[security monitor error] {e}", file=sys.stderr, flush=True)
                 start_status["err"] = str(e)
@@ -1587,7 +1946,7 @@ class SecurityMonitor:
                         token,
                         chat_id,
                         recorder_caption or "Security Clip (stopped)",
-                        max(2.0, time.time() - recorder_start_ts),
+                        part_no,
                     )
                 if stream is not None:
                     try:
@@ -1640,17 +1999,16 @@ def cmd_help(_cfg):
         "/services - Service & daemon statuses\n"
         "/adguard - AdGuard Home DNS & block stats\n"
         "/technews [on|off|feeds] - Tech/AI/OSS news digest (hourly push)\n"
+        "/trending - Top GitHub repos of the week (Sunday digest)\n"
         "/help - Show this command list"
     )
 
 
 SLIDE_ALIASES = {
     "1": 0, "main": 0, "home": 0, "clock": 0,
-    "2": 1, "weather": 1, "forecast": 1,
-    "3": 2, "system": 2, "sys": 2, "health": 2,
-    "4": 3, "money": 3, "quotes": 3, "fx": 3,
-    "5": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
-    "6": 5, "flight": 5, "flights": 5, "radar": 5,
+    "2": 4, "sky": 4, "iss": 4, "space": 4, "dome": 4,
+    "3": 5, "flight": 5, "flights": 5, "radar": 5,
+    "7": 7, "security": 7, "sec": 7, "camera": 7,
 }
 
 
@@ -1777,7 +2135,7 @@ def cmd_pause(cfg):
 def cmd_slide(cfg, arg):
     tok = (arg or "").strip().lower()
     if not tok:
-        return "Usage: /slide <1-6 | main | weather | system | money | sky | flight | next | prev | play | pause>"
+        return "Usage: /slide <1-4 | main | sky | flight | security | next | prev | play | pause>"
     if tok in ("next", "prev", "previous"):
         delta = 1 if tok == "next" else -1
         res, err = dash_api(cfg, "/api/page/step", method="POST", payload={"delta": delta})
@@ -1796,7 +2154,7 @@ def cmd_slide(cfg, arg):
         if isinstance(res, dict) and res.get("error"):
             return res["error"]
         return res.get("status", "Switched slide") if isinstance(res, dict) else "Switched slide"
-    return "Unknown slide. Use 1-6, main, weather, system, money, sky, flight, next, prev, play, or pause."
+    return "Unknown slide. Use 1-4, main, sky, flight, security, next, prev, play, or pause."
 
 
 def cmd_radar(cfg, arg):
@@ -1971,13 +2329,11 @@ def build_dash_keyboard():
             ],
             [
                 {"text": "Main", "callback_data": "dash:p0"},
-                {"text": "Weather", "callback_data": "dash:p1"},
-                {"text": "System", "callback_data": "dash:p2"},
                 {"text": "Sky", "callback_data": "dash:p4"},
-            ],
-            [
                 {"text": "Radar", "callback_data": "dash:p5"},
                 {"text": "Night Clock", "callback_data": "dash:night"},
+            ],
+            [
                 {"text": "🔄 Refresh", "callback_data": "dash:refresh"},
             ],
             [
@@ -3383,249 +3739,6 @@ def cmd_security_status(cfg):
 
 
 # ---------------------------------------------------------------- tech news digest
-TECH_NEWS_KEEP_DAYS = 30
-TECH_NEWS_MAX_SEEN = 3000
-
-# Used when /etc/vickyhome-technews.json is missing (see config/vickyhome-technews.json.example).
-DEFAULT_TECH_NEWS_FEEDS = [
-    {"label": "HN", "url": "https://hnrss.org/frontpage"},
-    {"label": "GITHUB", "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml"},
-    {"label": "AI", "url": "https://techcrunch.com/category/artificial-intelligence/feed/"},
-    {"label": "AI", "url": "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"},
-    {"label": "AI", "url": "https://blog.google/technology/ai/rss/"},
-    {"label": "AGENTIC", "url": "https://blog.langchain.dev/rss/"},
-    {"label": "LLM", "url": "https://simonwillison.net/atom/everything/"},
-    {"label": "TECH", "url": "https://feeds.arstechnica.com/arstechnica/index"},
-    {"label": "TECH", "url": "https://www.theregister.com/feed/"},
-    {"label": "FOSS", "url": "https://itsfoss.com/feed/"},
-    {"label": "OSS", "url": "https://opensource.com/feed"},
-    {"label": "DEV", "url": "https://lobste.rs/rss"},
-    {"label": "GITHUB", "url": "https://github.blog/feed/"},
-    {"label": "HACK", "url": "https://hackaday.com/feed/"},
-]
-
-
-def _local_tag(tag):
-    return str(tag).rsplit("}", 1)[-1].lower()
-
-
-def parse_feed_xml(xml_text):
-    """Parse RSS 2.0 / RDF / Atom with the stdlib. Returns [{title, link, published}]."""
-    import xml.etree.ElementTree as ET
-
-    out = []
-    try:
-        root = ET.fromstring(xml_text)
-    except Exception:
-        return out
-    for node in root.iter():
-        if _local_tag(node.tag) not in ("item", "entry"):
-            continue
-        title, link, pub = "", "", ""
-        for child in node:
-            name = _local_tag(child.tag)
-            if name == "title" and not title:
-                title = " ".join((child.text or "").split())
-            elif name == "link" and not link:
-                if child.attrib.get("rel", "alternate") == "alternate":
-                    link = (child.attrib.get("href") or child.text or "").strip()
-            elif name in ("pubdate", "published", "updated", "date") and not pub:
-                pub = (child.text or "").strip()
-        if title:
-            out.append({"title": title, "link": link, "published": pub})
-    return out
-
-
-def _parse_pub_ts(pub):
-    if not pub:
-        return None
-    try:
-        import email.utils
-
-        dt = email.utils.parsedate_to_datetime(pub)
-        if dt is not None:
-            return dt.timestamp()
-    except Exception:
-        pass
-    try:
-        return datetime.datetime.fromisoformat(pub.replace("Z", "+00:00")).timestamp()
-    except Exception:
-        return None
-
-
-def _canonical_link(link):
-    """Normalize a URL for de-duplication (drops utm_*/tracking params)."""
-    try:
-        p = urllib.parse.urlsplit((link or "").strip())
-        drop = ("utm_", "fbclid", "gclid", "ref", "source", "campaign")
-        q = [
-            (k, v)
-            for k, v in urllib.parse.parse_qsl(p.query)
-            if not any(k.lower().startswith(d) or k.lower() == d for d in drop)
-        ]
-        path = p.path.rstrip("/") or "/"
-        return f"{p.netloc.lower()}{path}" + (("?" + urllib.parse.urlencode(q)) if q else "")
-    except Exception:
-        return (link or "").strip().lower()
-
-
-def _norm_title(title):
-    return re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
-
-
-def _http_get_text(url, timeout=15):
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (vickyhome news bot)",
-            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read(2_000_000)
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("latin-1", errors="replace")
-
-
-def load_tech_news_feeds():
-    data = _atomic_json_read(TECH_NEWS_CONFIG_PATH, {})
-    feeds = data.get("feeds") if isinstance(data, dict) else None
-    if feeds is not None and not isinstance(feeds, list):
-        _log_throttled(
-            "technews_cfg",
-            f"[technews config] 'feeds' must be a list in {TECH_NEWS_CONFIG_PATH} - using defaults",
-            min_interval=3600,
-        )
-        feeds = None
-    if not feeds:
-        feeds = DEFAULT_TECH_NEWS_FEEDS
-    out = []
-    for idx, f in enumerate(feeds):
-        if isinstance(f, dict) and f.get("url"):
-            url = str(f["url"])
-            if not url.startswith(("http://", "https://")):
-                _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} url is not http(s): {url!r} - skipped", min_interval=3600)
-                continue
-            if f.get("enabled", True):
-                out.append({"label": str(f.get("label") or "NEWS")[:12].upper(), "url": url})
-        elif isinstance(f, str) and f.startswith("http"):
-            out.append({"label": "NEWS", "url": f})
-        else:
-            _log_throttled(f"technews_bad_{idx}", f"[technews config] feed {idx} is invalid - skipped", min_interval=3600)
-    return out
-
-
-def fetch_tech_news_items(feeds=None):
-    feeds = feeds if feeds is not None else load_tech_news_feeds()
-    items = []
-    for feed in feeds:
-        try:
-            for it in parse_feed_xml(_http_get_text(feed["url"]))[:8]:
-                it["label"] = feed["label"]
-                items.append(it)
-        except Exception as e:
-            _log_throttled("technews_" + feed["url"], f"[technews fetch error] {feed['url']}: {e}", min_interval=600)
-    return items
-
-
-def load_news_seen():
-    st = _atomic_json_read(TECH_NEWS_STATE_PATH, {})
-    if not isinstance(st, dict):
-        return {}
-    cutoff = time.time() - TECH_NEWS_KEEP_DAYS * 86400
-    return {k: float(v) for k, v in st.items() if isinstance(v, (int, float)) and float(v) >= cutoff}
-
-
-def save_news_seen(seen):
-    trimmed = dict(sorted(seen.items(), key=lambda kv: kv[1], reverse=True)[:TECH_NEWS_MAX_SEEN])
-    _atomic_json_write(TECH_NEWS_STATE_PATH, trimmed, prefix="news_")
-
-
-def load_news_settings():
-    st = _atomic_json_read(TECH_NEWS_SETTINGS_PATH, {})
-    return {"enabled": bool(st.get("enabled", True))}
-
-
-def save_news_settings(settings):
-    _atomic_json_write(TECH_NEWS_SETTINGS_PATH, settings, prefix="newsset_")
-
-
-def parse_hour_range(spec):
-    """'22-7' or '22:30-07:00' -> (start_minutes, end_minutes), None if invalid."""
-    m = re.match(r"^\s*(\d{1,2})\s*(?::(\d{2}))?\s*-\s*(\d{1,2})\s*(?::(\d{2}))?\s*$", spec or "")
-    if not m:
-        return None
-    h1, m1, h2, m2 = int(m.group(1)), int(m.group(2) or 0), int(m.group(3)), int(m.group(4) or 0)
-    if h1 > 23 or h2 > 23 or m1 > 59 or m2 > 59:
-        return None
-    return h1 * 60 + m1, h2 * 60 + m2
-
-
-def collect_tech_news(cfg, ignore_seen=False):
-    """Fetch all feeds and return (fresh items newest first, fetched count)."""
-    items = fetch_tech_news_items()
-    seen = {} if ignore_seen else load_news_seen()
-    now = time.time()
-    try:
-        max_age_h = float(cfg.get("TECH_NEWS_MAX_AGE_HOURS", "48") or 48)
-    except ValueError:
-        max_age_h = 48.0
-    inc = [k.strip().lower() for k in (cfg.get("TECH_NEWS_INCLUDE", "") or "").split(",") if k.strip()]
-    exc = [k.strip().lower() for k in (cfg.get("TECH_NEWS_EXCLUDE", "") or "").split(",") if k.strip()]
-    fresh = []
-    batch = set()
-    for it in items:
-        ts = _parse_pub_ts(it.get("published"))
-        if ts is None:
-            ts = now
-        if now - ts > max_age_h * 3600:
-            continue
-        link_key = _canonical_link(it.get("link"))
-        title_key = "t:" + _norm_title(it.get("title"))
-        if (link_key and (link_key in seen or link_key in batch)) or title_key in seen or title_key in batch:
-            continue
-        text_l = (it.get("title") or "").lower()
-        if exc and any(k in text_l for k in exc):
-            continue
-        if inc and not any(k in text_l for k in inc):
-            continue
-        if link_key:
-            batch.add(link_key)
-        batch.add(title_key)
-        fresh.append(dict(it, key=link_key or title_key, title_key=title_key, ts=ts))
-    fresh.sort(key=lambda x: x["ts"], reverse=True)
-    return fresh, len(items)
-
-
-def _pick_balanced(fresh, limit, per_feed_cap=2):
-    """Pick up to limit items, at most per_feed_cap per source label, for a varied digest."""
-    picked = []
-    counts = {}
-    for it in fresh:
-        lbl = it.get("label") or "NEWS"
-        if counts.get(lbl, 0) >= per_feed_cap:
-            continue
-        counts[lbl] = counts.get(lbl, 0) + 1
-        picked.append(it)
-        if len(picked) >= limit:
-            break
-    return picked
-
-
-def format_technews_digest(items):
-    lines = [f"\U0001F4F0 Tech News \u00b7 {datetime.datetime.now().strftime('%d %b %H:%M')}"]
-    for it in items:
-        label = (it.get("label") or "NEWS").upper()[:10]
-        title = " ".join((it.get("title") or "").split())[:180]
-        lines.append(f"\u2022 [{label}] {title}")
-        link = (it.get("link") or "").strip()
-        if link:
-            lines.append(f"  {link}")
-    return "\n".join(lines)
-
-
 def technews_run(cfg, dry_run=False, force=False):
     """One tech-news cycle: fetch, dedup, mark seen and return the digest text ('' = nothing)."""
     if not load_news_settings().get("enabled", True) and not force and not dry_run:
@@ -3655,26 +3768,12 @@ def technews_run(cfg, dry_run=False, force=False):
     return format_technews_digest(_pick_balanced(fresh, limit, per_feed))
 
 
-def cmd_technews(cfg, arg=""):
-    a = (arg or "").strip().lower()
-    if a in ("feeds", "sources", "list"):
-        feeds = load_tech_news_feeds()
-        st = load_news_settings()
-        lines = [f"Tech news feeds ({len(feeds)}) | hourly push: {'ON' if st.get('enabled', True) else 'OFF'}"]
-        for f in feeds:
-            lines.append(f"- {f['label']}: {f['url']}")
-        lines.append("")
-        lines.append("Edit /etc/vickyhome-technews.json on the server to add/remove feeds.")
-        return "\n".join(lines)
-    if a in ("on", "off"):
-        st = load_news_settings()
-        st["enabled"] = a == "on"
-        save_news_settings(st)
-        return f"Hourly tech news pushes {'ENABLED' if st['enabled'] else 'DISABLED'}"
-    fresh, _ = collect_tech_news(cfg, ignore_seen=True)
-    if not fresh:
-        return "Could not fetch any tech news right now (no internet or all feeds down). Check /technews feeds."
-    return format_technews_digest(_pick_balanced(fresh, 5, 2))
+# Weekly GitHub trending digest (reuses the tech-news timer system with its own weekly timer).
+def cmd_trending(_cfg):
+    repos, err = fetch_trending_repos()
+    if not repos:
+        return f"Could not fetch GitHub trending right now ({err})."
+    return format_trending_digest(repos)
 
 
 COMMANDS = {
@@ -3702,6 +3801,7 @@ COMMANDS = {
     "/storage": cmd_disk,
     "/services": cmd_services,
     "/adguard": cmd_adguard,
+    "/trending": cmd_trending,
 }
 
 LAST_CMD_TS = 0.0
@@ -4026,6 +4126,18 @@ def main():
             print(text)
         else:
             _send_scheduled_report(token, chat_id, text, "technews")
+        return
+
+    if "--send-trending" in sys.argv[1:]:
+        repos, err = fetch_trending_repos()
+        if not repos:
+            print(f"trending fetch failed: {err}", file=sys.stderr, flush=True)
+            sys.exit(1)
+        text = format_trending_digest(repos)
+        if "--dry-run" in sys.argv[1:]:
+            print(text)
+        else:
+            _send_scheduled_report(token, chat_id, text, "trending")
         return
 
     _set_security_armed_flag(False)
