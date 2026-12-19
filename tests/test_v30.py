@@ -1494,6 +1494,21 @@ class TestFullStackV19(unittest.TestCase):
             self.assertTrue(os.path.exists(fresh))
             self.assertEqual(bot.prune_media_aged(sub, keep_hours=0), 0)  # disabled
 
+        # Effective archive/record settings (shared by arm() and /security_status)
+        d, mx, tg, kh, mode = bot._media_settings_from_cfg({})
+        self.assertEqual(d, bot.SECURITY_ARCHIVE_DEFAULT_DIR)
+        self.assertEqual((mx, tg, kh, mode), (80.0, 70.0, 0.0, "motion"))
+        d, mx, tg, kh, mode = bot._media_settings_from_cfg({
+            "SECURITY_MEDIA_ARCHIVE": "0", "SECURITY_RECORD_MODE": "continuous",
+            "SECURITY_MEDIA_MAX_PCT": "90", "SECURITY_MEDIA_TARGET_PCT": "85",
+            "SECURITY_CONTINUOUS_KEEP_HOURS": "48",
+        })
+        self.assertEqual(d, "")
+        self.assertEqual((mx, tg, kh, mode), (90.0, 85.0, 48.0, "continuous"))
+        _, mx, tg, _, _ = bot._media_settings_from_cfg({"SECURITY_MEDIA_MAX_PCT": "oops", "SECURITY_MEDIA_TARGET_PCT": "99"})
+        self.assertEqual(mx, 80.0)
+        self.assertLess(tg, mx)
+
         # Notification toggle persists in the security state file
         with tempfile.TemporaryDirectory() as td:
             orig_state = bot.SECURITY_STATE_PATH
