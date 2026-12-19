@@ -1536,13 +1536,25 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIs(bot.validate_conf(cfg), cfg)
         for key in ("SOME_TYPO_KEY", "FLIGHT_ALERTS", "SECURITY_FPS", "SECURITY_SCHEDULE", "TECH_NEWS_QUIET_HOURS"):
             self.assertIn(key, bot._CONF_WARNED)
-        # A healthy config warns about nothing
+        # A healthy config warns about nothing, including all documented optional keys
         bot._CONF_WARNED.clear()
         bot.validate_conf({
             "TELEGRAM_BOT_TOKEN": "x",
             "TECH_NEWS_QUIET_HOURS": "22-7",
             "SECURITY_SCHEDULE": "23:00-06:00",
             "SECURITY_FPS": "6",
+            "SECURITY_STREAM_RES": "auto",
+            "SECURITY_MEDIA_ARCHIVE": "1",
+            "SECURITY_MEDIA_DIR": "/home/shared/security_media",
+            "SECURITY_MEDIA_MAX_PCT": "80",
+            "SECURITY_MEDIA_TARGET_PCT": "70",
+            "SECURITY_RECORD_MODE": "continuous",
+            "SECURITY_CONTINUOUS_KEEP_HOURS": "72",
+            "SECURITY_CLIP_MODE": "until_motion_stops",
+            "SECURITY_MOTION_IDLE_SECONDS": "10",
+            "SECURITY_MAX_CLIP_MINUTES": "10",
+            "SECURITY_SEGMENT_SECONDS": "120",
+            "SECURITY_MIN_FREE_MB": "500",
         })
         self.assertEqual(bot._CONF_WARNED, set())
 
