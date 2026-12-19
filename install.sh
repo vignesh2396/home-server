@@ -152,11 +152,11 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
     mkdir -p /var/lib/vickyhome-tgbot
     chown vickybot:vickybot /var/lib/vickyhome-tgbot
     chmod 0700 /var/lib/vickyhome-tgbot
-    # Local archive for security captures (photos + video parts, auto-pruned)
-    mkdir -p /home/shared/security_media
-    chmod 0755 /home/shared
-    chown -R vickybot:vickybot /home/shared/security_media
-    chmod 0755 /home/shared/security_media
+    # Local archive for security captures (photos + video parts, auto-pruned).
+    # /srv, not /home: the bot service runs with ProtectHome=yes.
+    mkdir -p /srv/vickyhome/security_media
+    chown -R vickybot:vickybot /srv/vickyhome
+    chmod 0755 /srv/vickyhome /srv/vickyhome/security_media
 
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_news.py" /usr/local/bin/vickyhome_news.py

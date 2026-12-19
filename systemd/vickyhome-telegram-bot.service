@@ -31,7 +31,7 @@ ProtectControlGroups=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadOnlyPaths=/etc/vickyhome-tgbot.conf
-ReadWritePaths=/var/lib/vickyhome-tgbot
+ReadWritePaths=/var/lib/vickyhome-tgbot /srv/vickyhome
 
 [Install]
 WantedBy=multi-user.target
