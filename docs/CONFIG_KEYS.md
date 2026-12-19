@@ -42,7 +42,7 @@ Every runtime setting lives in one of these files. Examples ship in `config/` an
 | `SECURITY_MIN_FREE_MB` | Stop recording below this free disk |
 | `SECURITY_STREAM_RES` | `auto` or e.g. `640x480` |
 | `SECURITY_MEDIA_ARCHIVE` | `1` keeps every captured photo + video part on disk |
-| `SECURITY_MEDIA_DIR` | Archive folder (default `/home/shared/security_media`) |
+| `SECURITY_MEDIA_DIR` | Archive folder (default `/srv/vickyhome/security_media`) |
 | `SECURITY_MEDIA_MAX_PCT` / `SECURITY_MEDIA_TARGET_PCT` | Prune the oldest files when the disk reaches 80% down to 70% |
 | `SECURITY_RECORD_MODE` | `motion` (default) or `continuous` for 24/7 CCTV segments |
 | `SECURITY_CONTINUOUS_KEEP_HOURS` | Optional age cap for continuous recordings (0 = off) |

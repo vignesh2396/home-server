@@ -593,7 +593,9 @@ EXTERNAL_CAMERA_BRANDS = (
 SECURITY_STATE_PATH = os.path.join(_STATE_BASE, "security_state.json")
 SECURITY_LOG_PATH = os.path.join(_STATE_BASE, "security_events.log")
 SECURITY_WORK_DIR = _STATE_BASE
-SECURITY_ARCHIVE_DEFAULT_DIR = "/home/shared/security_media"
+# The bot service runs with ProtectHome=yes, so /home is off-limits - keep the
+# archive on /srv (allowed via ReadWritePaths in the unit).
+SECURITY_ARCHIVE_DEFAULT_DIR = "/srv/vickyhome/security_media"
 SECURITY_STATE_LOCK = threading.Lock()
 SNAP_LOCK = threading.Lock()
 

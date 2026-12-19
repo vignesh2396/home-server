@@ -54,7 +54,7 @@ SPACE_ALERTS=1
 # Local archive of every security capture (photos + video parts). Oldest files are
 # deleted automatically when the filesystem reaches SECURITY_MEDIA_MAX_PCT.
 # SECURITY_MEDIA_ARCHIVE=1
-# SECURITY_MEDIA_DIR=/home/shared/security_media
+# SECURITY_MEDIA_DIR=/srv/vickyhome/security_media
 # SECURITY_MEDIA_MAX_PCT=80
 # SECURITY_MEDIA_TARGET_PCT=70
 #
