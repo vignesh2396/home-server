@@ -1460,6 +1460,53 @@ class TestFullStackV19(unittest.TestCase):
             with open(p3, "rb") as f:
                 self.assertEqual(f.read(), b"mp4data")
 
+            # Sub-folders (continuous/ + motion/) are pruned together, oldest first
+            sub = os.path.join(td, "continuous")
+            os.makedirs(sub, exist_ok=True)
+            old_f = os.path.join(sub, "old.mp4")
+            with open(old_f, "wb") as f:
+                f.write(b"y" * 400)
+            os.utime(old_f, (time.time() - 3600, time.time() - 3600))
+            real = getattr(os, "statvfs", None)  # Linux only
+            class Fake:
+                f_blocks = 1000
+                f_bfree = 150
+                f_frsize = 1
+            os.statvfs = lambda path: Fake()
+            try:
+                self.assertGreaterEqual(bot.prune_media_archive(td, max_pct=80, target_pct=70), 1)
+            finally:
+                if real is None:
+                    del os.statvfs
+                else:
+                    os.statvfs = real
+            self.assertFalse(os.path.exists(old_f))
+
+            # Age-based cleanup for continuous recordings
+            aged = os.path.join(sub, "aged.mp4")
+            with open(aged, "wb") as f:
+                f.write(b"z" * 10)
+            os.utime(aged, (time.time() - 90 * 3600, time.time() - 90 * 3600))
+            fresh = os.path.join(sub, "fresh.mp4")
+            with open(fresh, "wb") as f:
+                f.write(b"z" * 10)
+            self.assertEqual(bot.prune_media_aged(sub, keep_hours=72), 1)
+            self.assertTrue(os.path.exists(fresh))
+            self.assertEqual(bot.prune_media_aged(sub, keep_hours=0), 0)  # disabled
+
+        # Notification toggle persists in the security state file
+        with tempfile.TemporaryDirectory() as td:
+            orig_state = bot.SECURITY_STATE_PATH
+            try:
+                bot.SECURITY_STATE_PATH = os.path.join(td, "security_state.json")
+                self.assertTrue(bot._load_notify_setting())
+                self.assertTrue(bot._save_notify_setting(False))
+                self.assertFalse(bot._load_notify_setting())
+                with open(bot.SECURITY_STATE_PATH, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["notify_enabled"], False)
+            finally:
+                bot.SECURITY_STATE_PATH = orig_state
+
     def test_bot_conf_validation(self):
         bot = self.bot
         bot._CONF_WARNED.clear()

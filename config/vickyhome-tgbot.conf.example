@@ -57,3 +57,11 @@ SPACE_ALERTS=1
 # SECURITY_MEDIA_DIR=/home/shared/security_media
 # SECURITY_MEDIA_MAX_PCT=80
 # SECURITY_MEDIA_TARGET_PCT=70
+#
+# Record mode: "motion" (default) records only on motion; "continuous" records 24/7
+# in segments (continuous/) and keeps motion segments separately (motion/).
+# SECURITY_RECORD_MODE=continuous
+# SECURITY_CONTINUOUS_KEEP_HOURS=72   # optional age cap for continuous recordings (0 = off)
+#
+# Telegram notifications can be toggled at runtime with /security_notify on|off -
+# recording and archiving continue either way.

@@ -8,6 +8,8 @@ Type=simple
 User=vickybot
 Group=vickybot
 SupplementaryGroups=video
+# Give the webcam/network a moment to appear at boot before the bot opens them.
+ExecStartPre=/bin/sleep 8
 ExecStart=/usr/bin/python3 -B -u /usr/local/bin/vickyhome-telegram-bot.py
 Restart=always
 RestartSec=5
