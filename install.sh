@@ -154,6 +154,7 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
     chmod 0700 /var/lib/vickyhome-tgbot
     # Local archive for security captures (photos + video parts, auto-pruned)
     mkdir -p /home/shared/security_media
+    chmod 0755 /home/shared
     chown -R vickybot:vickybot /home/shared/security_media
     chmod 0755 /home/shared/security_media
 

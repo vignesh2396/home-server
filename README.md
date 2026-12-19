@@ -52,7 +52,7 @@ Plus: **news ticker**, **themes & night mode**, **festival celebration engine** 
 | **Owner-only hardened bot** | Strict private-chat guard; runs sandboxed as unprivileged user |
 | **Interactive button panels** | `/menu` inline keyboard for dashboard + webcam controls |
 | **Dashboard commands** | Play/pause, slides, theme, celebration, banner, brightness, timer, night clock |
-| **USB security camera** | On-demand motion + person detection with JPEG alerts and MP4 clips |
+| **USB security camera** | On-demand motion + person detection with JPEG alerts and MP4 clips; every capture is archived locally (`/home/shared/security_media`) and the oldest files are auto-deleted when the disk reaches 80% |
 | **Quick snapshots** | `/snap` live photo, `/snapshot` security-overlay photo |
 | **Server diagnostics** | `/health`, `/status`, `/temp`, `/ram`, `/disk`, `/top`, `/services`, `/adguard` |
 | **AI assistant** | `/ai <question>` (Gemini) with short chat memory |
