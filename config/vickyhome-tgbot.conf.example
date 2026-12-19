@@ -65,3 +65,9 @@ SPACE_ALERTS=1
 #
 # Telegram notifications can be toggled at runtime with /security_notify on|off -
 # recording and archiving continue either way.
+#
+# Low-light detection: below SECURITY_DARK_LUMA the bot normalizes contrast,
+# suppresses noise, requires larger blobs and skips person detection.
+# Best night results come from an IR-capable camera + IR lamp, or continuous mode.
+# SECURITY_NIGHT_AUTO=1
+# SECURITY_DARK_LUMA=40
