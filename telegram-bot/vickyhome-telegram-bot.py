@@ -254,7 +254,9 @@ def load_conf():
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 k, v = line.split("=", 1)
-                cfg[k.strip()] = v.strip()
+                # Allow inline comments ("KEY=5  # note"); a lone '#' inside a
+                # value (e.g. a password) is preserved because only ' #' splits.
+                cfg[k.strip()] = v.split(" #", 1)[0].strip()
     validate_conf(cfg)
     return cfg
 

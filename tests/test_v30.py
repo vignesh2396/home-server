@@ -1536,6 +1536,24 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIs(bot.validate_conf(cfg), cfg)
         for key in ("SOME_TYPO_KEY", "FLIGHT_ALERTS", "SECURITY_FPS", "SECURITY_SCHEDULE", "TECH_NEWS_QUIET_HOURS"):
             self.assertIn(key, bot._CONF_WARNED)
+        # Inline comments are stripped on load; '#' inside a value is preserved
+        with tempfile.TemporaryDirectory() as td:
+            orig_conf = bot.CONF_PATH
+            try:
+                bot.CONF_PATH = os.path.join(td, "bot.conf")
+                with open(bot.CONF_PATH, "w", encoding="utf-8") as f:
+                    f.write(
+                        "TELEGRAM_BOT_TOKEN=abc#def\n"
+                        "TECH_NEWS_MAX_PER_RUN=5        # max headlines per digest\n"
+                        "SECURITY_FPS=6 # fps\n"
+                    )
+                loaded = bot.load_conf()
+                self.assertEqual(loaded["TELEGRAM_BOT_TOKEN"], "abc#def")
+                self.assertEqual(loaded["TECH_NEWS_MAX_PER_RUN"], "5")
+                self.assertEqual(loaded["SECURITY_FPS"], "6")
+            finally:
+                bot.CONF_PATH = orig_conf
+
         # A healthy config warns about nothing, including all documented optional keys
         bot._CONF_WARNED.clear()
         bot.validate_conf({
