@@ -1040,15 +1040,17 @@ class _Cv2V4L2Stream:
             return False, None
         if self.max_frames is not None and self.frame_count >= int(self.max_frames):
             return False, None
-        for _ in range(4):
+        for _ in range(8):
             try:
                 ok, fr = self.cap.read()
             except Exception:
                 return False, None
             if not ok or fr is None:
-                return False, None
+                time.sleep(0.02)
+                continue
             if _frame_flat_ratio(fr) >= BAD_FRAME_FLAT_RATIO:
-                continue  # truncated/garbled frame: drop it and grab the next
+                time.sleep(0.02)  # truncated/garbled frame: drop it and grab the next
+                continue
             self.frame_count += 1
             if fr.shape[1] != self.width or fr.shape[0] != self.height:
                 fr = cv2.resize(fr, (self.width, self.height))
@@ -2007,14 +2009,41 @@ class SecurityMonitor:
                     t_loop = time.time()
 
                     if not ok or frame is None:
-                        if not self._stop_evt.is_set():
-                            self._safe_send(
-                                token,
-                                chat_id,
-                                send_message,
-                                f"Security Alert: USB webcam stream ended ({resolved}). Disarming.",
+                        if self._stop_evt.is_set():
+                            break
+                        # Transient USB/camera hiccups are common: reopen before giving up.
+                        reopen_err = "no frames"
+                        recovered = False
+                        for _attempt in range(3):
+                            time.sleep(1.5)
+                            if self._stop_evt.is_set():
+                                break
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
+                            new_stream, new_fr, open_err = _open_security_stream(
+                                resolved, width=stream_w, height=stream_h, fps=fps, retries=1
                             )
-                        break
+                            if new_stream is not None and new_fr is not None:
+                                stream = new_stream
+                                with self._lock:
+                                    self._stream = stream
+                                pending_fr = new_fr
+                                recovered = True
+                                break
+                            reopen_err = open_err or reopen_err
+                        if not recovered:
+                            if not self._stop_evt.is_set():
+                                self._safe_send(
+                                    token,
+                                    chat_id,
+                                    send_message,
+                                    f"Security Alert: USB webcam stream ended ({resolved}: {reopen_err}). Disarming.",
+                                )
+                            break
+                        print(f"[security] stream recovered after reopen ({resolved})", file=sys.stderr, flush=True)
+                        continue
 
                     with self._frame_lock:
                         self._latest_frame = frame.copy()
