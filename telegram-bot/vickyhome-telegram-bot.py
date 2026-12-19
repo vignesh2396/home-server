@@ -91,8 +91,24 @@ def _ipv4_first_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
 
 socket.getaddrinfo = _ipv4_first_getaddrinfo
 
-CONF_PATH = "/etc/vickyhome-tgbot.conf"
-OFFSET_PATH = "/var/lib/vickyhome-tgbot/offset"
+CONF_PATH = os.path.expanduser("~/.config/vickyhome-tgbot.conf")
+if not os.path.exists(CONF_PATH):
+    CONF_PATH = "/etc/vickyhome-tgbot.conf"
+
+# State lives in /var/lib when the service user owns it; otherwise (running as a
+# normal user on the laptop) fall back to the user's cache directory.
+_STATE_BASE = "/var/lib/vickyhome-tgbot"
+try:
+    os.makedirs(_STATE_BASE, exist_ok=True)
+    _probe = os.path.join(_STATE_BASE, ".write_test")
+    with open(_probe, "w") as _f:
+        _f.write("1")
+    os.remove(_probe)
+except Exception:
+    _STATE_BASE = os.path.expanduser("~/.cache/vickyhome-tgbot")
+    os.makedirs(_STATE_BASE, exist_ok=True)
+
+OFFSET_PATH = os.path.join(_STATE_BASE, "offset")
 
 LOCAL_WEATHER_URL = (
     "https://api.open-meteo.com/v1/forecast"
@@ -150,6 +166,7 @@ BOT_COMMANDS = [
     {"command": "ai", "description": "Ask Gemini AI (or just send plain text)"},
     {"command": "security_on", "description": "Arm webcam motion & person security (auto-detected camera)"},
     {"command": "security_off", "description": "Disarm webcam security monitoring"},
+    {"command": "security_notify", "description": "Telegram notifications on/off (recording continues)"},
     {"command": "security_status", "description": "Check security camera status & recent log"},
     {"command": "snapshot", "description": "Instant photo from auto-detected webcam (security overlay)"},
     {"command": "snap", "description": "Take a live photo from auto-detected webcam"},
@@ -566,9 +583,10 @@ EXTERNAL_CAMERA_BRANDS = (
     "creative", "lifecam", "anker", "aukey", "nexigo", "depstech", "spedal",
     "d-link", "trust", "usb camera", "usb webcam",
 )
-SECURITY_STATE_PATH = "/var/lib/vickyhome-tgbot/security_state.json"
-SECURITY_LOG_PATH = "/var/lib/vickyhome-tgbot/security_events.log"
-SECURITY_WORK_DIR = "/var/lib/vickyhome-tgbot"
+SECURITY_STATE_PATH = os.path.join(_STATE_BASE, "security_state.json")
+SECURITY_LOG_PATH = os.path.join(_STATE_BASE, "security_events.log")
+SECURITY_WORK_DIR = _STATE_BASE
+SECURITY_ARCHIVE_DEFAULT_DIR = "/home/shared/security_media"
 SECURITY_STATE_LOCK = threading.Lock()
 SNAP_LOCK = threading.Lock()
 
@@ -772,7 +790,7 @@ def _frame_flat_ratio(frame):
 # Known UVC modes tried largest-first when probing a camera's real capabilities.
 CAMERA_MODE_PROBE_SIZES = ((1920, 1080), (1280, 720), (960, 540), (800, 600), (640, 480), (320, 240))
 _CAMERA_CAPS_CACHE = {}
-CAMERA_PROBE_CACHE_PATH = "/var/lib/vickyhome-tgbot/camera_modes.json"
+CAMERA_PROBE_CACHE_PATH = os.path.join(_STATE_BASE, "camera_modes.json")
 CAMERA_PROBE_CACHE_TTL = 86400  # 24 h - re-probe when the camera may have changed
 
 
@@ -1311,6 +1329,132 @@ def _clip_caption_part(caption, part_no, dur=None):
     return cap[:1024]
 
 
+def _archive_delete_count(sizes_oldest_first, used_bytes, total_bytes, max_pct=80.0, target_pct=70.0):
+    """Pure: how many oldest archive files to delete to get from max_pct down to target_pct."""
+    try:
+        if total_bytes <= 0 or not sizes_oldest_first:
+            return 0
+        if used_bytes / float(total_bytes) * 100.0 < max_pct:
+            return 0
+        goal = total_bytes * target_pct / 100.0
+        freed = 0
+        for i, s in enumerate(sizes_oldest_first, 1):
+            freed += max(0, int(s))
+            if used_bytes - freed <= goal:
+                return i
+        return len(sizes_oldest_first)
+    except (TypeError, ValueError):
+        return 0
+
+
+def prune_media_aged(media_dir, keep_hours):
+    """Delete archive files older than keep_hours (0 = disabled). Returns the count."""
+    if not keep_hours or float(keep_hours) <= 0:
+        return 0
+    cutoff = time.time() - float(keep_hours) * 3600
+    deleted = 0
+    try:
+        for root, _dirs, names in os.walk(media_dir):
+            for n in names:
+                p = os.path.join(root, n)
+                try:
+                    if os.path.getmtime(p) < cutoff:
+                        os.remove(p)
+                        deleted += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return deleted
+
+
+def prune_media_archive(media_dir, max_pct=80.0, target_pct=70.0):
+    """Delete the oldest files in the archive until disk usage drops below target_pct."""
+    try:
+        st = os.statvfs(media_dir)
+        total = st.f_blocks * st.f_frsize
+        used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    except Exception:
+        return 0
+    try:
+        files = []
+        for root, _dirs, names in os.walk(media_dir):
+            files.extend(os.path.join(root, n) for n in names)
+        files = [f for f in files if os.path.isfile(f)]
+        files.sort(key=os.path.getmtime)
+        sizes = [os.path.getsize(f) for f in files]
+    except Exception:
+        return 0
+    count = _archive_delete_count(sizes, used, total, max_pct, target_pct)
+    deleted = 0
+    for f in files[:count]:
+        try:
+            os.remove(f)
+            deleted += 1
+        except OSError:
+            pass
+    if deleted:
+        print(f"[security archive] pruned {deleted} oldest file(s) at {used * 100.0 / max(1, total):.0f}% disk", file=sys.stderr, flush=True)
+    return deleted
+
+
+def archive_security_media(data, ext, tag="", media_dir=None, max_pct=80.0, target_pct=70.0, keep_hours=0):
+    """Persist a captured photo/video part and prune the archive when storage fills."""
+    media_dir = media_dir or SECURITY_ARCHIVE_DEFAULT_DIR
+    try:
+        os.makedirs(media_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        base = f"{ts}_{tag or 'sec'}"
+        path = os.path.join(media_dir, f"{base}{ext}")
+        idx = 1
+        while os.path.exists(path):
+            path = os.path.join(media_dir, f"{base}_{idx}{ext}")
+            idx += 1
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chmod(path, 0o644)
+        prune_media_archive(media_dir, max_pct, target_pct)
+        prune_media_aged(media_dir, keep_hours)
+        return path
+    except Exception as e:
+        print(f"[security archive error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
+def _load_notify_setting(default=True):
+    try:
+        st = _atomic_json_read(SECURITY_STATE_PATH, {})
+        return bool(st.get("notify_enabled", default))
+    except Exception:
+        return default
+
+
+def _save_notify_setting(enabled):
+    try:
+        st = _atomic_json_read(SECURITY_STATE_PATH, {})
+        st["notify_enabled"] = bool(enabled)
+        _atomic_json_write(SECURITY_STATE_PATH, st, prefix="secst_", mode=0o644)
+        return True
+    except Exception as e:
+        print(f"[security notify save error] {e}", file=sys.stderr, flush=True)
+        return False
+
+
+def archive_security_media_file(src_path, tag="", media_dir=None, max_pct=80.0, target_pct=70.0, keep_hours=0):
+    """Copy a finished clip part into the archive (see archive_security_media)."""
+    media_dir = media_dir or SECURITY_ARCHIVE_DEFAULT_DIR
+    try:
+        ext = os.path.splitext(src_path)[1] or ".bin"
+        with open(src_path, "rb") as f:
+            return archive_security_media(
+                f.read(), ext, tag=tag, media_dir=media_dir,
+                max_pct=max_pct, target_pct=target_pct, keep_hours=keep_hours,
+            )
+    except Exception as e:
+        print(f"[security archive error] {e}", file=sys.stderr, flush=True)
+        return None
+
+
 CLIP_MAX_SEND_MB = 45.0
 
 
@@ -1429,6 +1573,22 @@ class SecurityMonitor:
         self._min_free_mb = 500
         self._clip_w = 640
         self._clip_h = 480
+        self._media_dir = ""
+        self._media_max_pct = 80.0
+        self._media_target_pct = 70.0
+        self._notify_enabled = _load_notify_setting()
+        self._record_mode = "motion"
+        self._cctv_keep_hours = 0.0
+
+    def set_notify(self, enabled):
+        with self._lock:
+            self._notify_enabled = bool(enabled)
+        _save_notify_setting(self._notify_enabled)
+        return self._notify_enabled
+
+    def get_notify(self):
+        with self._lock:
+            return self._notify_enabled
 
     def is_armed(self):
         with self._lock:
@@ -1473,6 +1633,24 @@ class SecurityMonitor:
             self._max_clip_sec = max(60, min(1800, int(cfg.get("SECURITY_MAX_CLIP_MINUTES", 10) or 10) * 60))
             self._segment_sec = max(0, min(600, int(cfg.get("SECURITY_SEGMENT_SECONDS", 120) or 0)))
             self._min_free_mb = max(100, int(cfg.get("SECURITY_MIN_FREE_MB", 500) or 500))
+            # Local archive of every captured photo/clip part, pruned when the disk fills.
+            if str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() == "1":
+                self._media_dir = str(cfg.get("SECURITY_MEDIA_DIR", SECURITY_ARCHIVE_DEFAULT_DIR) or SECURITY_ARCHIVE_DEFAULT_DIR)
+            else:
+                self._media_dir = ""
+            try:
+                self._media_max_pct = min(98.0, max(50.0, float(cfg.get("SECURITY_MEDIA_MAX_PCT", 80) or 80)))
+                self._media_target_pct = min(self._media_max_pct - 1.0, max(30.0, float(cfg.get("SECURITY_MEDIA_TARGET_PCT", 70) or 70)))
+                self._cctv_keep_hours = max(0.0, float(cfg.get("SECURITY_CONTINUOUS_KEEP_HOURS", 0) or 0))
+            except ValueError:
+                self._media_max_pct, self._media_target_pct = 80.0, 70.0
+                self._cctv_keep_hours = 0.0
+            self._record_mode = (
+                "continuous"
+                if str(cfg.get("SECURITY_RECORD_MODE", "motion")).strip().lower() == "continuous"
+                else "motion"
+            )
+            self._notify_enabled = _load_notify_setting()
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
             self._thread = threading.Thread(
@@ -1631,6 +1809,17 @@ class SecurityMonitor:
                 f"parts of {self._segment_sec}s) MP4 + JPEG"
             )
         lines.append(f"Settings: Cooldown {self._cooldown_sec}s | {clip_txt}")
+        if getattr(self, "_media_dir", ""):
+            lines.append(
+                f"Archive: {self._media_dir} (oldest auto-deleted at {self._media_max_pct:.0f}% disk, "
+                f"down to {self._media_target_pct:.0f}%)"
+            )
+        else:
+            lines.append("Archive: OFF (captures are only sent to Telegram)")
+        lines.append(
+            f"Record mode: {getattr(self, '_record_mode', 'motion').upper()} | "
+            f"Telegram notifications: {'ON' if self.get_notify() else 'OFF'}"
+        )
         lines.append(
             f"Total Logged Events: {st.get('total_events', 0)} "
             f"(Person: {st.get('person_events', 0)}, Motion: {st.get('motion_events', 0)})"
@@ -1649,6 +1838,24 @@ class SecurityMonitor:
         lines.append("")
         lines.append("Commands: /security_on | /security_off | /snapshot | /snap")
         return "\n".join(lines)
+
+    def _archive_cctv_segment(self, seg_path, tag="continuous"):
+        """Store a 24/7 CCTV segment (continuous/ or motion/) and remove the temp file."""
+        try:
+            if self._media_dir:
+                subdir = os.path.join(self._media_dir, "motion" if tag == "motion" else "continuous")
+                archive_security_media_file(
+                    seg_path, tag, media_dir=subdir,
+                    max_pct=self._media_max_pct, target_pct=self._media_target_pct,
+                    keep_hours=self._cctv_keep_hours,
+                )
+        except Exception as e:
+            print(f"[cctv archive error] {e}", file=sys.stderr, flush=True)
+        finally:
+            try:
+                os.remove(seg_path)
+            except Exception:
+                pass
 
     def _send_clip_segment(self, token, chat_id, seg_path, caption, part_no):
         """Send one finished video part, re-encoding it first when it exceeds the limit."""
@@ -1685,14 +1892,21 @@ class SecurityMonitor:
                 dur = 0.0
             with open(send_path, "rb") as f:
                 data = f.read()
-            self._safe_send(
-                token, chat_id, send_video, data,
-                caption=_clip_caption_part(caption, part_no, dur),
-                duration=max(1, int(round(dur))),
-                width=self._clip_w,
-                height=self._clip_h,
-                timeout=120,
-            )
+            if self._media_dir:
+                archive_security_media(
+                    data, ".mp4", f"clip{part_no:02d}",
+                    media_dir=os.path.join(self._media_dir, "motion"),
+                    max_pct=self._media_max_pct, target_pct=self._media_target_pct,
+                )
+            if self.get_notify():
+                self._safe_send(
+                    token, chat_id, send_video, data,
+                    caption=_clip_caption_part(caption, part_no, dur),
+                    duration=max(1, int(round(dur))),
+                    width=self._clip_w,
+                    height=self._clip_h,
+                    timeout=120,
+                )
             return True
         except Exception as e:
             print(f"[security clip send error] {e}", file=sys.stderr, flush=True)
@@ -1735,6 +1949,9 @@ class SecurityMonitor:
         recorder_caption = ""
         part_no = 1
         last_motion_ts = 0.0
+        record_mode = self._record_mode
+        cctv_rec = None
+        cctv_motion = False
 
         with self._cam_lock:
             try:
@@ -1754,6 +1971,13 @@ class SecurityMonitor:
                 kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
                 hog = cv2.HOGDescriptor()
                 hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+
+                # 24/7 CCTV mode: one always-on encoder; segments are archived as
+                # continuous/, and any segment that saw motion is also kept as motion/.
+                if record_mode == "continuous":
+                    cctv_rec = _ClipRecorder(
+                        stream_w, stream_h, fps=fps, segment_seconds=max(60, segment_sec or 120)
+                    )
 
                 pre_buf = deque(maxlen=max(6, int(round(fps * 1.8))))
                 warmup_left = 10
@@ -1783,6 +2007,9 @@ class SecurityMonitor:
                         self._latest_ts = t_loop
 
                     pre_buf.append((t_loop, frame.copy()))
+
+                    if cctv_rec is not None:
+                        cctv_rec.write_frame(frame)
 
                     # Active clip recording phase - write the frame only; the stop
                     # decision happens after motion analysis so motion extends the clip.
@@ -1823,8 +2050,20 @@ class SecurityMonitor:
                     if motion_boxes and motion_frac < 0.90:
                         motion_hits += 1
                         last_motion_ts = t_loop
+                        if cctv_rec is not None:
+                            cctv_motion = True
                     else:
                         motion_hits = 0
+
+                    # Dispatch finished CCTV segments (archive off the capture loop)
+                    if cctv_rec is not None:
+                        for seg in cctv_rec.take_ready_segments():
+                            threading.Thread(
+                                target=self._archive_cctv_segment,
+                                args=(seg, "motion" if cctv_motion else "continuous"),
+                                daemon=True,
+                            ).start()
+                            cctv_motion = False
 
                     if (
                         motion_hits >= 2
@@ -1872,6 +2111,17 @@ class SecurityMonitor:
                             daemon=True,
                         ).start()
                         if ok_jpg:
+                            if self._media_dir:
+                                threading.Thread(
+                                    target=archive_security_media,
+                                    args=(jpg_buf.tobytes(), ".jpg", ev_type.lower()),
+                                    kwargs={
+                                        "media_dir": os.path.join(self._media_dir, "motion"),
+                                        "max_pct": self._media_max_pct,
+                                        "target_pct": self._media_target_pct,
+                                    },
+                                    daemon=True,
+                                ).start()
                             try:
                                 # Keep the last alert frame for the Security wall slide
                                 snap_path = os.path.join(SECURITY_WORK_DIR, "last_snapshot.jpg")
@@ -1881,12 +2131,13 @@ class SecurityMonitor:
                                 os.replace(tmp_path, snap_path)
                             except Exception as se:
                                 print(f"[security snapshot save error] {se}", file=sys.stderr, flush=True)
-                            threading.Thread(
-                                target=self._safe_send,
-                                args=(token, chat_id, send_photo, jpg_buf.tobytes()),
-                                kwargs={"caption": snap_caption},
-                                daemon=True,
-                            ).start()
+                            if self.get_notify():
+                                threading.Thread(
+                                    target=self._safe_send,
+                                    args=(token, chat_id, send_photo, jpg_buf.tobytes()),
+                                    kwargs={"caption": snap_caption},
+                                    daemon=True,
+                                ).start()
 
                         _append_security_event(ev_type, detail_s, snapshot_sent=ok_jpg, clip_sec=clip_sec)
 
@@ -1940,6 +2191,15 @@ class SecurityMonitor:
                 start_status["err"] = str(e)
                 ready_evt.set()
             finally:
+                if cctv_rec is not None:
+                    try:
+                        rem_segs, _err = cctv_rec.finish()
+                        for seg in rem_segs:
+                            self._archive_cctv_segment(seg, "motion" if cctv_motion else "continuous")
+                            cctv_motion = False
+                        cctv_rec.cleanup()
+                    except Exception as ce:
+                        print(f"[cctv finalize error] {ce}", file=sys.stderr, flush=True)
                 if recorder is not None:
                     self._finalize_and_send_clip(
                         recorder,
@@ -1980,6 +2240,7 @@ def cmd_help(_cfg):
         "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
+        "/security_notify <on|off> - Telegram notifications (local recording continues)\n"
         "/security_status - Check armed status, cameras & event log\n"
         "/snapshot - Capture instant security photo from auto-detected webcam\n\n"
         "System, AI & Sky:\n"
@@ -2734,7 +2995,7 @@ def cmd_briefing(cfg):
 HOME_LAT = 13.0827
 HOME_LON = 80.2707
 FLIGHT_RADIUS_KM = 10.0
-FLIGHT_LOG_PATH = "/var/lib/vickyhome-tgbot/flights_log.json"
+FLIGHT_LOG_PATH = os.path.join(_STATE_BASE, "flights_log.json")
 FLIGHT_LOG_LOCK = threading.Lock()
 LOW_ALT_FT = 10000
 
@@ -3308,7 +3569,7 @@ def flight_alert_worker(cfg, token, chat_id):
         time.sleep(20)
 
 
-SPACE_CACHE_PATH = "/var/lib/vickyhome-tgbot/space_cache.json"
+SPACE_CACHE_PATH = os.path.join(_STATE_BASE, "space_cache.json")
 SPACE_CACHE_LOCK = threading.Lock()
 EARTH_MU = 398600.4418
 EARTH_RE = 6378.137
@@ -3947,6 +4208,19 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = SECURITY_MONITOR.disarm()
     elif norm_text == "security status":
         reply = cmd_security_status(cfg)
+    elif head == "/security_notify":
+        val = rest.strip().lower()
+        if val in ("on", "1", "true", "yes"):
+            SECURITY_MONITOR.set_notify(True)
+            reply = "Security Telegram notifications ENABLED."
+        elif val in ("off", "0", "false", "no"):
+            SECURITY_MONITOR.set_notify(False)
+            reply = "Security Telegram notifications DISABLED (local recording continues)."
+        else:
+            reply = (
+                f"Security notifications are {'ENABLED' if SECURITY_MONITOR.get_notify() else 'DISABLED'}.\n"
+                "Usage: /security_notify on | /security_notify off"
+            )
     elif head == "/snapshot":
         stamp = datetime.datetime.now().strftime("%d %b %Y, %I:%M %p")
         sec_cam, _ = detect_webcam(cfg.get("SECURITY_DEVICE", ""))

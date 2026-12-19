@@ -1436,6 +1436,77 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_security_archive_helpers(self):
+        bot = self.bot
+        # Prune decision is pure: only when above max_pct, deleting oldest until target_pct
+        sizes = [100, 100, 100, 100]  # oldest first
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=400, total_bytes=1000), 0)   # 40% - no prune
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=850, total_bytes=1000), 2)   # 85% -> <= 70%
+        self.assertEqual(bot._archive_delete_count([500, 100], used_bytes=850, total_bytes=1000), 1)  # one big old file
+        self.assertEqual(bot._archive_delete_count([10, 10], used_bytes=850, total_bytes=1000), 2)  # can't reach target: all
+        self.assertEqual(bot._archive_delete_count([], used_bytes=990, total_bytes=1000), 0)
+        self.assertEqual(bot._archive_delete_count(sizes, used_bytes=850, total_bytes=0), 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p1 = bot.archive_security_media(b"\xff\xd8data1", ".jpg", "person", media_dir=td)
+            p2 = bot.archive_security_media(b"\xff\xd8data2", ".jpg", "person", media_dir=td)
+            self.assertTrue(p1 and p2 and p1 != p2)  # unique names even in the same second
+            self.assertTrue(os.path.basename(p1).endswith("_person.jpg"))
+            src = os.path.join(td, "src.mp4")
+            with open(src, "wb") as f:
+                f.write(b"mp4data")
+            p3 = bot.archive_security_media_file(src, "clip01", media_dir=td)
+            self.assertTrue(p3 and p3.endswith("_clip01.mp4"))
+            with open(p3, "rb") as f:
+                self.assertEqual(f.read(), b"mp4data")
+
+            # Sub-folders (continuous/ + motion/) are pruned together, oldest first
+            sub = os.path.join(td, "continuous")
+            os.makedirs(sub, exist_ok=True)
+            old_f = os.path.join(sub, "old.mp4")
+            with open(old_f, "wb") as f:
+                f.write(b"y" * 400)
+            os.utime(old_f, (time.time() - 3600, time.time() - 3600))
+            real = getattr(os, "statvfs", None)  # Linux only
+            class Fake:
+                f_blocks = 1000
+                f_bfree = 150
+                f_frsize = 1
+            os.statvfs = lambda path: Fake()
+            try:
+                self.assertGreaterEqual(bot.prune_media_archive(td, max_pct=80, target_pct=70), 1)
+            finally:
+                if real is None:
+                    del os.statvfs
+                else:
+                    os.statvfs = real
+            self.assertFalse(os.path.exists(old_f))
+
+            # Age-based cleanup for continuous recordings
+            aged = os.path.join(sub, "aged.mp4")
+            with open(aged, "wb") as f:
+                f.write(b"z" * 10)
+            os.utime(aged, (time.time() - 90 * 3600, time.time() - 90 * 3600))
+            fresh = os.path.join(sub, "fresh.mp4")
+            with open(fresh, "wb") as f:
+                f.write(b"z" * 10)
+            self.assertEqual(bot.prune_media_aged(sub, keep_hours=72), 1)
+            self.assertTrue(os.path.exists(fresh))
+            self.assertEqual(bot.prune_media_aged(sub, keep_hours=0), 0)  # disabled
+
+        # Notification toggle persists in the security state file
+        with tempfile.TemporaryDirectory() as td:
+            orig_state = bot.SECURITY_STATE_PATH
+            try:
+                bot.SECURITY_STATE_PATH = os.path.join(td, "security_state.json")
+                self.assertTrue(bot._load_notify_setting())
+                self.assertTrue(bot._save_notify_setting(False))
+                self.assertFalse(bot._load_notify_setting())
+                with open(bot.SECURITY_STATE_PATH, encoding="utf-8") as f:
+                    self.assertEqual(json.load(f)["notify_enabled"], False)
+            finally:
+                bot.SECURITY_STATE_PATH = orig_state
+
     def test_bot_conf_validation(self):
         bot = self.bot
         bot._CONF_WARNED.clear()

@@ -50,3 +50,18 @@ SPACE_ALERTS=1
 # Capture resolution: "auto" = highest mode the camera delivers (probes the device),
 # or force one: SECURITY_STREAM_RES=640x480 / SNAP_RESOLUTION handled automatically.
 # SECURITY_STREAM_RES=auto
+#
+# Local archive of every security capture (photos + video parts). Oldest files are
+# deleted automatically when the filesystem reaches SECURITY_MEDIA_MAX_PCT.
+# SECURITY_MEDIA_ARCHIVE=1
+# SECURITY_MEDIA_DIR=/home/shared/security_media
+# SECURITY_MEDIA_MAX_PCT=80
+# SECURITY_MEDIA_TARGET_PCT=70
+#
+# Record mode: "motion" (default) records only on motion; "continuous" records 24/7
+# in segments (continuous/) and keeps motion segments separately (motion/).
+# SECURITY_RECORD_MODE=continuous
+# SECURITY_CONTINUOUS_KEEP_HOURS=72   # optional age cap for continuous recordings (0 = off)
+#
+# Telegram notifications can be toggled at runtime with /security_notify on|off -
+# recording and archiving continue either way.
