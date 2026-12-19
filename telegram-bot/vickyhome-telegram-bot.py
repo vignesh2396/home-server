@@ -1440,13 +1440,16 @@ def _save_notify_setting(enabled):
         return False
 
 
-def archive_security_media_file(src_path, tag="", media_dir=None, max_pct=80.0, target_pct=70.0):
+def archive_security_media_file(src_path, tag="", media_dir=None, max_pct=80.0, target_pct=70.0, keep_hours=0):
     """Copy a finished clip part into the archive (see archive_security_media)."""
     media_dir = media_dir or SECURITY_ARCHIVE_DEFAULT_DIR
     try:
         ext = os.path.splitext(src_path)[1] or ".bin"
         with open(src_path, "rb") as f:
-            return archive_security_media(f.read(), ext, tag=tag, media_dir=media_dir, max_pct=max_pct, target_pct=target_pct)
+            return archive_security_media(
+                f.read(), ext, tag=tag, media_dir=media_dir,
+                max_pct=max_pct, target_pct=target_pct, keep_hours=keep_hours,
+            )
     except Exception as e:
         print(f"[security archive error] {e}", file=sys.stderr, flush=True)
         return None
