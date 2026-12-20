@@ -202,6 +202,19 @@ echo "[5/5] Restarting updated background services..."
 systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
 
 if [ "$MODE" = "--verify" ]; then
+    # Smoke check of the DEPLOYED files (the suite below runs from the repo and
+    # would not notice a module missing in /usr/local/bin).
+    echo "[verify] Checking deployed bot modules..."
+    if ! sudo -u "$TARGET_USER" python3 -c "import sys; sys.path.insert(0, '/usr/local/bin'); import vickyhome_news, vickyhome_objects" 2>/tmp/vickyhome_import.log; then
+        cat /tmp/vickyhome_import.log 2>/dev/null || true
+        echo "[verify] Deployed modules are broken - rolling back."
+        do_rollback
+        write_status 0 "Update FAILED - deployed modules could not be imported, rolled back"
+        rm -f /tmp/vickyhome_import.log
+        exit 1
+    fi
+    rm -f /tmp/vickyhome_import.log
+
     echo "[verify] Running the test suite as ${TARGET_USER}..."
     # shellcheck disable=SC2024 # root owns the log on purpose; only the test runs as the user
     if sudo -u "$TARGET_USER" python3 "${REPO_DIR}/tests/test_v30.py" > /tmp/vickyhome_verify.log 2>&1; then
