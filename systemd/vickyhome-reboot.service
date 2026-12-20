@@ -1,0 +1,6 @@
+[Unit]
+Description=Remote reboot requested from Telegram (confirmation-gated)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block reboot

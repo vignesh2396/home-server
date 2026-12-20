@@ -3,20 +3,41 @@
 # Deploys only lean-profile components. Never overwrites user secrets
 # (/etc/vickyhome-*.conf or ~/dashboard_config.json). Archived features (Cinema, FileBrowser,
 # Copyparty, Samba, Cockpit, USB auto-mount) stay in the repo but are not touched.
+#
+# Usage: sudo bash scripts/update.sh [--no-pull | --verify | --rollback]
+#   --verify   after deploying, run the test suite as the desktop user and roll back on failure
+#              (used by the remote /update action; writes /var/lib/vickyhome-tgbot/update_status.json)
+# Env overrides (systemd unit context): VICKYHOME_REPO, VICKYHOME_TARGET_USER
 
 set -euo pipefail
 
 if [ "${EUID}" -ne 0 ]; then
-    echo "Please run as root: sudo bash scripts/update.sh [--no-pull | --rollback]"
+    echo "Please run as root: sudo bash scripts/update.sh [--no-pull | --verify | --rollback]"
     exit 1
 fi
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TARGET_USER="${SUDO_USER:-vicky}"
+REPO_DIR="${VICKYHOME_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+TARGET_USER="${VICKYHOME_TARGET_USER:-${SUDO_USER:-vicky}}"
 TARGET_HOME="$(eval echo "~${TARGET_USER}")"
 MODE="${1:-update}"
+STATE_DIR="/var/lib/vickyhome-tgbot"
 
-if [ "$MODE" = "--rollback" ]; then
+write_status() {
+    # write_status <ok 0|1> <message>
+    local ok="$1" msg="$2" commit=""
+    commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "?")"
+    [ -d "$STATE_DIR" ] || STATE_DIR="${TARGET_HOME}/.cache/vickyhome-tgbot"
+    mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+    python3 - "$ok" "$msg" "$commit" "${STATE_DIR}/update_status.json" <<'PY' || true
+import json, sys, time
+ok, msg, commit, path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump({"ts": time.time(), "ok": ok == "1", "message": msg, "commit": commit, "reported": False}, f)
+PY
+    chmod 0644 "${STATE_DIR}/update_status.json" 2>/dev/null || true
+}
+
+do_rollback() {
     echo "Rolling back to .bak files..."
     if [ -f "${TARGET_HOME}/newdash25.py.bak" ]; then
         cp -p "${TARGET_HOME}/newdash25.py.bak" "${TARGET_HOME}/newdash25.py"
@@ -44,6 +65,11 @@ if [ "$MODE" = "--rollback" ]; then
     done
     systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
     echo "Rollback complete."
+}
+
+if [ "$MODE" = "--rollback" ]; then
+    do_rollback
+    write_status 0 "Manual rollback executed"
     exit 0
 fi
 
@@ -52,9 +78,16 @@ echo "  homeserver_2026 Safe Updater (lean profile)"
 echo "  Repo: ${REPO_DIR} | User: ${TARGET_USER}"
 echo "============================================================"
 
+# Keep the remote-ops wrapper pointed at this repo/user
+if [ -d /etc ]; then
+    printf 'REPO_DIR=%s\nTARGET_USER=%s\n' "$REPO_DIR" "$TARGET_USER" > /etc/vickyhome-remote.conf
+    chmod 0644 /etc/vickyhome-remote.conf
+fi
+
 if [ "$MODE" != "--no-pull" ] && [ -d "${REPO_DIR}/.git" ]; then
     echo "[1/5] Pulling latest changes from Git..."
-    git -C "$REPO_DIR" pull --ff-only
+    # safe.directory: the repo belongs to the desktop user but we run as root
+    git -C "$REPO_DIR" -c safe.directory="$REPO_DIR" pull --ff-only
 else
     echo "[1/5] Skipping git pull."
 fi
@@ -115,6 +148,10 @@ install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bi
 install -m 0755 "${REPO_DIR}/scripts/vickyhome-ai-healer.py" /usr/local/bin/vickyhome-ai-healer.py
 install -m 0755 "${REPO_DIR}/scripts/health_watchdog.sh" /usr/local/bin/health_watchdog.sh
 install -m 0755 "${REPO_DIR}/scripts/backup_configs.sh" /usr/local/bin/backup_configs.sh
+install -m 0755 "${REPO_DIR}/scripts/disk_optimize.sh" /usr/local/bin/disk_optimize.sh
+if [ -f "${REPO_DIR}/scripts/vickyhome-remote-update.sh" ]; then
+    install -m 0755 "${REPO_DIR}/scripts/vickyhome-remote-update.sh" /usr/local/bin/vickyhome-remote-update.sh
+fi
 
 for unit in \
     vickyhome-telegram-bot.service \
@@ -132,7 +169,10 @@ for unit in \
     vickyhome-backup.service \
     vickyhome-backup.timer \
     vickyhome-ai-healer.service \
-    vickyhome-ai-healer.timer; do
+    vickyhome-ai-healer.timer \
+    vickyhome-update.service \
+    vickyhome-cleanup.service \
+    vickyhome-reboot.service; do
     install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
 done
 if [ ! -f /etc/vickyhome-technews.json ] && [ -f "${REPO_DIR}/config/vickyhome-technews.json.example" ]; then
@@ -144,6 +184,23 @@ systemctl daemon-reload
 
 echo "[5/5] Restarting updated background services..."
 systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
+
+if [ "$MODE" = "--verify" ]; then
+    echo "[verify] Running the test suite as ${TARGET_USER}..."
+    # shellcheck disable=SC2024 # root owns the log on purpose; only the test runs as the user
+    if sudo -u "$TARGET_USER" python3 "${REPO_DIR}/tests/test_v30.py" > /tmp/vickyhome_verify.log 2>&1; then
+        tail -n 3 /tmp/vickyhome_verify.log || true
+        write_status 1 "Update OK - $(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null) deployed, tests passed"
+        echo "[verify] Tests passed."
+    else
+        tail -n 12 /tmp/vickyhome_verify.log || true
+        echo "[verify] Tests FAILED - rolling back."
+        do_rollback
+        write_status 0 "Update FAILED - tests failed, rolled back to the previous version"
+        exit 1
+    fi
+    rm -f /tmp/vickyhome_verify.log
+fi
 
 echo ""
 echo "Update complete! Restart the wall dashboard when ready (or press Esc and run ~/start_dashboard.sh &)."

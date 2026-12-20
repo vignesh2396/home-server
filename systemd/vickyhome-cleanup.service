@@ -1,0 +1,6 @@
+[Unit]
+Description=Remote safe disk cleanup (disk_optimize.sh)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/disk_optimize.sh
