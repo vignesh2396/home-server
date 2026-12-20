@@ -1436,6 +1436,47 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_offline_notify_queue_and_panel_helpers(self):
+        bot = self.bot
+        # Offline failures are recognized, other errors are not
+        self.assertTrue(bot._is_offline_error(urllib.error.URLError("no route to host")))
+        self.assertFalse(bot._is_offline_error(ValueError("bad")))
+
+        # Record-mode precedence: config > panel choice > motion
+        self.assertEqual(bot._effective_record_mode({}), "motion")
+        self.assertEqual(bot._effective_record_mode({}, "continuous"), "continuous")
+        self.assertEqual(bot._effective_record_mode({"SECURITY_RECORD_MODE": "motion"}, "continuous"), "motion")
+        self.assertEqual(bot._effective_record_mode({"SECURITY_RECORD_MODE": "bogus"}, "continuous"), "continuous")
+
+        with tempfile.TemporaryDirectory() as td:
+            orig = bot.NOTIFY_QUEUE_PATH
+            try:
+                bot.NOTIFY_QUEUE_PATH = os.path.join(td, "queue.json")
+                now = time.time()
+                self.assertEqual(bot.load_notify_queue(), [])
+                bot.queue_notification("motion alert", jpg_bytes=b"\xff\xd8jpg", ts=now - 100)
+                bot.queue_notification("second alert", ts=now - 50)
+                q = bot.load_notify_queue()
+                self.assertEqual([x["text"] for x in q], ["motion alert", "second alert"])
+                self.assertTrue(q[0]["jpg"])
+                # Expired entries are dropped when the next item is queued
+                bot.queue_notification("fresh alert", ts=now)
+                with open(bot.NOTIFY_QUEUE_PATH, "w", encoding="utf-8") as f:
+                    json.dump([{"ts": now - 49 * 3600, "text": "old"}, {"ts": now, "text": "fresh alert"}], f)
+                bot.queue_notification("newer", ts=now + 1)
+                self.assertEqual([x["text"] for x in bot.load_notify_queue()], ["fresh alert", "newer"])
+                # The queue is capped
+                for i in range(bot.NOTIFY_QUEUE_MAX + 5):
+                    bot.queue_notification(f"n{i}", ts=now + 2 + i)
+                self.assertEqual(len(bot.load_notify_queue()), bot.NOTIFY_QUEUE_MAX)
+                # One-line catch-up summary
+                summary = bot.build_notify_summary(bot.load_notify_queue())
+                self.assertIn("Back online", summary)
+                self.assertIn("security alert(s)", summary)
+                self.assertEqual(bot.build_notify_summary([]), "")
+            finally:
+                bot.NOTIFY_QUEUE_PATH = orig
+
     def test_night_detection_params(self):
         bot = self.bot
         self.assertEqual(bot._night_detection_params(80), (False, 1.0, True))

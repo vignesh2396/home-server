@@ -97,6 +97,10 @@ install -m 0755 "${REPO_DIR}/dashboard/vickyhome_theme.py" "${TARGET_HOME}/vicky
 install -m 0755 "${REPO_DIR}/dashboard/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py"
 install -m 0755 "${REPO_DIR}/dashboard/vickyhome_push.py" "${TARGET_HOME}/vickyhome_push.py"
 install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
+if [ -f "${REPO_DIR}/panel/security_panel.py" ]; then
+    install -m 0755 "${REPO_DIR}/panel/security_panel.py" "${TARGET_HOME}/security_panel.py"
+    chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/security_panel.py"
+fi
 chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_util.py" "${TARGET_HOME}/vickyhome_push.py" "${TARGET_HOME}/start_dashboard.sh"
 
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
