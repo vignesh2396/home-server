@@ -25,7 +25,7 @@ STATE_DIR="/var/lib/vickyhome-tgbot"
 write_status() {
     # write_status <ok 0|1> <message>
     local ok="$1" msg="$2" commit=""
-    commit="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "?")"
+    commit="$(git -C "$REPO_DIR" -c safe.directory="$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "?")"
     [ -d "$STATE_DIR" ] || STATE_DIR="${TARGET_HOME}/.cache/vickyhome-tgbot"
     mkdir -p "$STATE_DIR" 2>/dev/null || return 0
     python3 - "$ok" "$msg" "$commit" "${STATE_DIR}/update_status.json" <<'PY' || true
@@ -190,7 +190,7 @@ if [ "$MODE" = "--verify" ]; then
     # shellcheck disable=SC2024 # root owns the log on purpose; only the test runs as the user
     if sudo -u "$TARGET_USER" python3 "${REPO_DIR}/tests/test_v30.py" > /tmp/vickyhome_verify.log 2>&1; then
         tail -n 3 /tmp/vickyhome_verify.log || true
-        write_status 1 "Update OK - $(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null) deployed, tests passed"
+        write_status 1 "Update OK - $(git -C "$REPO_DIR" -c safe.directory="$REPO_DIR" rev-parse --short HEAD 2>/dev/null) deployed, tests passed"
         echo "[verify] Tests passed."
     else
         tail -n 12 /tmp/vickyhome_verify.log || true
