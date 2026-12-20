@@ -50,6 +50,8 @@ Every runtime setting lives in one of these files. Examples ship in `config/` an
 Notifications: `/security_notify on|off` toggles Telegram messages at runtime (persisted in the security state) - recording and archiving continue either way.
 | `SECURITY_SCHEDULE` | Auto arm/disarm window `HH:MM-HH:MM` |
 | `TECH_NEWS_*` | `MAX_PER_RUN`, `MAX_PER_FEED`, `MAX_AGE_HOURS`, `QUIET_HOURS`, `INCLUDE`, `EXCLUDE` |
+| `SECURITY_NIGHT_AUTO`, `SECURITY_DARK_LUMA` | Low-light detection (defaults `1`, `40`) |
+| `PANEL_API_PORT` | Local control API for the desktop panel (default `8766`, binds 127.0.0.1) |
 
 ## `/etc/vickyhome-technews.json`
 
