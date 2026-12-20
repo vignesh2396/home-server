@@ -86,8 +86,16 @@ fi
 
 if [ "$MODE" != "--no-pull" ] && [ -d "${REPO_DIR}/.git" ]; then
     echo "[1/5] Pulling latest changes from Git..."
-    # safe.directory: the repo belongs to the desktop user but we run as root
-    git -C "$REPO_DIR" -c safe.directory="$REPO_DIR" pull --ff-only
+    # Pull as the desktop user so .git stays theirs - a root-owned FETCH_HEAD
+    # breaks their own `git pull` later ("Permission denied").
+    if ! sudo -u "$TARGET_USER" git -C "$REPO_DIR" pull --ff-only; then
+        echo "  ! git pull as ${TARGET_USER} failed."
+        echo "    Permission problem? Fix ownership once:"
+        echo "      sudo chown -R ${TARGET_USER}:${TARGET_USER} ${REPO_DIR}"
+        echo "    Local changes? Commit or stash them, then retry."
+        write_status 0 "Update failed - git pull failed (ownership or local changes)"
+        exit 1
+    fi
 else
     echo "[1/5] Skipping git pull."
 fi
