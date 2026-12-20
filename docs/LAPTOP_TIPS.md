@@ -49,7 +49,35 @@ mid-write, and many UPSes also report "mains back". Install `nut` or `apcupsd`,
 configure the driver/monitor for your model, and set the shutdown threshold.
 Combined with section 1 you get: clean shutdown on outage -> automatic boot when power returns.
 
-## 5. Verify the whole chain
+## 5. SSH over Tailscale (remote administration, key-based)
+
+Lets the dev PC reach the laptop from anywhere without a password:
+
+```bash
+# on the laptop
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+tailscale ip -4                       # note the 100.x.y.z address
+
+sudo apt install -y openssh-server
+sudo systemctl enable --now ssh
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo '<public key from the dev PC>' >> ~/.ssh/authorized_keys
+chmod 600 ~/.ssh/authorized_keys
+```
+
+On the dev PC (Windows) the keypair lives in `~/.ssh/vickyhome_laptop` and the
+`Host vickyhome-laptop` entry in `~/.ssh/config` (HostName = the laptop's MagicDNS
+name, e.g. `vignesh-inspiron-3442.tail9a4004.ts.net`). Test with:
+
+```powershell
+ssh vickyhome-laptop hostname
+```
+
+Harden later: in `/etc/ssh/sshd_config` set `PasswordAuthentication no` and
+`sudo systemctl restart ssh` once key login works.
+
+## 6. Verify the whole chain
 
 1. Unplug the charger (system goes down).
 2. Plug it back in.
