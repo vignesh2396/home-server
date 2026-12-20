@@ -895,8 +895,12 @@ _CAMERA_CTRLS_APPLIED = set()
 
 
 def _supported_ctrls(list_output):
-    """Which auto-lighting controls a `v4l2-ctl --list-ctrls` output offers."""
-    wanted = ("exposure_auto", "exposure_auto_priority", "backlight_compensation")
+    """Which auto-lighting controls a `v4l2-ctl --list-ctrls` output offers.
+
+    Cameras name the exposure control differently: "auto_exposure" (Brio) or
+    "exposure_auto" (others) - both are detected.
+    """
+    wanted = ("auto_exposure", "exposure_auto", "exposure_auto_priority", "backlight_compensation")
     return {
         name for name in wanted
         if re.search(rf"^\s*{re.escape(name)}\s+0x", list_output or "", re.M)
@@ -953,10 +957,18 @@ def apply_camera_controls(device_path, cfg=None):
         except Exception:
             pass
 
+    def set_exposure(value):
+        for nm in ("auto_exposure", "exposure_auto"):
+            if nm in ctrls:
+                ctl(nm, value)
+                return
+
     if "exposure_auto_priority" in ctrls:
-        ctl("exposure_auto_priority", 0)   # let exposure_auto actually apply
-    if "exposure_auto" in ctrls and "auto_exposure" not in wanted:
-        ctl("exposure_auto", 3)            # aperture priority = full auto
+        ctl("exposure_auto_priority", 0)   # let the exposure mode actually apply
+    if "auto_exposure" not in wanted:
+        set_exposure(3)                   # aperture priority = full auto
+    else:
+        set_exposure(wanted.pop("auto_exposure"))  # manual mode requested
     for name, value in wanted.items():
         ctl(name, value)
     if "backlight_compensation" in ctrls:

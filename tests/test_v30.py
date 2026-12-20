@@ -1602,6 +1602,16 @@ class TestFullStackV19(unittest.TestCase):
             bot._supported_ctrls(listing),
             {"backlight_compensation", "exposure_auto", "exposure_auto_priority"},
         )
+        # The Brio names it auto_exposure - both spellings must be recognized
+        brio_listing = (
+            "    backlight_compensation 0x0098091c (int) : min=0 max=1 step=1 default=1 value=1\n"
+            "    auto_exposure 0x009a0901 (menu) : min=0 max=3 default=3 value=3 (Aperture Priority Mode)\n"
+            "    exposure_time_absolute 0x009a0902 (int) : min=5 max=2500 step=1 default=156 value=666\n"
+        )
+        self.assertEqual(
+            bot._supported_ctrls(brio_listing),
+            {"backlight_compensation", "auto_exposure"},
+        )
         self.assertEqual(bot._supported_ctrls(""), set())
 
     def test_night_detection_params(self):
