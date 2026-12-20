@@ -2817,9 +2817,14 @@ def cmd_location(cfg, arg):
         coords = f"{float(st.get('lat')):.4f}, {float(st.get('lon')):.4f}"
     except (TypeError, ValueError):
         coords = "--"
+    exp = st.get("expires_in_hours")
+    if src == "shared" and exp is not None:
+        valid = f"expires in {exp}h"
+    else:
+        valid = f"valid for {st.get('ttl_hours')}h after sharing"
     return (
         f"Location: {st.get('name')} ({coords}) [{src}]\n"
-        f"Valid for: {st.get('ttl_hours')}h | Send a Location pin, /location <lat>,<lon> or /location clear"
+        f"{valid} | Send a Location pin, /location <lat>,<lon> or /location clear"
     )
 
 
@@ -3882,6 +3887,18 @@ def _fetch_map_tile(z, x, y, timeout=8):
         return None
 
 
+def _progressive_points(points, frac, min_points=2):
+    """Pure: reveal a growing share of a polyline (animated trail)."""
+    if not points:
+        return []
+    try:
+        f = max(0.0, min(1.0, float(frac)))
+    except (TypeError, ValueError):
+        f = 1.0
+    n = max(int(min_points), int(len(points) * (0.25 + 0.75 * f)))
+    return points[:max(1, min(n, len(points)))]
+
+
 def render_flight_map_animation(fl, loc="Chennai", size=(640, 480), frames=12):
     """Animated OSM map of the flight with a moving trail, as an MP4. None = fallback."""
     try:
@@ -3949,9 +3966,21 @@ def render_flight_map_animation(fl, loc="Chennai", size=(640, 480), frames=12):
             d.text((14, 8), "FLIGHT MAP", font=f_big, fill=(56, 189, 248, 255))
             d.text((W - 14, 12), f"from {loc}", font=f_small, fill=(148, 163, 184, 255), anchor="ra")
 
-            # Trail grows from home to the plane over the clip
-            tx_, ty_ = hx + (px - hx) * frac, hy + (py - hy) * frac
-            d.line((hx, hy, tx_, ty_), fill=(245, 158, 11, 255), width=3)
+            # Trail: the real tracked path when the dashboard sent one, else a growing line
+            trail_xy = []
+            for tp in (fl.get("trail") or []):
+                try:
+                    trail_xy.append(to_xy(float(tp[0]), float(tp[1])))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if len(trail_xy) >= 2:
+                trail_xy.append((px, py))
+                revealed = _progressive_points(trail_xy, frac)
+                if len(revealed) >= 2:
+                    d.line(revealed, fill=(245, 158, 11, 255), width=3)
+            else:
+                tx_, ty_ = hx + (px - hx) * frac, hy + (py - hy) * frac
+                d.line((hx, hy, tx_, ty_), fill=(245, 158, 11, 255), width=3)
             # Home
             d.ellipse((hx - 6, hy - 6, hx + 6, hy + 6), fill=(239, 68, 68, 255), outline=(254, 240, 138, 255), width=2)
             d.text((hx + 9, hy + 7), "HOME", font=f_small, fill=(252, 165, 165, 255))

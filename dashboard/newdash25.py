@@ -309,6 +309,50 @@ def effective_location(cfg=None):
         return home
 
 
+GEOCODE_CACHE_PATH = os.path.join(CACHE_DIR, "geocode_cache.json")
+
+
+def _reverse_geocode(lat, lon, timeout=3):
+    """Best-effort place name for coordinates (Nominatim, cached). Never raises."""
+    key = f"{float(lat):.3f},{float(lon):.3f}"
+    try:
+        with open(GEOCODE_CACHE_PATH, "r", encoding="utf-8") as f:
+            cache = json.load(f)
+        if isinstance(cache, dict) and key in cache:
+            return str(cache[key])
+    except Exception:
+        cache = {}
+    try:
+        url = (
+            "https://nominatim.openstreetmap.org/reverse?"
+            + urllib.parse.urlencode({"format": "jsonv2", "lat": key.split(",")[0], "lon": key.split(",")[1], "zoom": 12})
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "vickyhome-dashboard/1.0 (personal home server)"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        addr = data.get("address") or {}
+        parts = [
+            addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town"),
+            addr.get("city") or addr.get("state_district") or addr.get("state"),
+        ]
+        name = ", ".join(p for p in parts if p) or (data.get("name") or "")
+    except Exception:
+        name = ""
+    if name:
+        try:
+            if not isinstance(cache, dict):
+                cache = {}
+            cache[key] = name
+            trimmed = dict(sorted(cache.items())[-100:])
+            tmp = f"{GEOCODE_CACHE_PATH}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(trimmed, f)
+            os.replace(tmp, GEOCODE_CACHE_PATH)
+        except Exception:
+            pass
+    return name
+
+
 def validate_config(cfg):
     """Warn about invalid dashboard config values and repair what is safe. Returns the issue list."""
     issues = []
@@ -3340,14 +3384,21 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/location":
             lat, lon, name = effective_location()
             override = False
+            expires_in_h = None
             try:
                 with open(LOCATION_OVERRIDE_PATH, "r", encoding="utf-8") as f:
-                    override = json.load(f).get("lat") is not None
+                    ov = json.load(f)
+                override = ov.get("lat") is not None
+                ttl = CONFIG.get("LOCATION_TTL_HOURS", 24)
+                ttl = 24 if ttl is None else float(ttl)
+                if override and ttl > 0:
+                    expires_in_h = round(max(0.0, ttl - (time.time() - float(ov.get("ts", 0))) / 3600.0), 1)
             except Exception:
                 override = False
             self._send_json({
                 "lat": lat, "lon": lon, "name": name, "override": override,
                 "ttl_hours": CONFIG.get("LOCATION_TTL_HOURS", 24),
+                "expires_in_hours": expires_in_h,
             })
             return
 
@@ -4078,7 +4129,10 @@ refreshPushLbl();
                     elif not (-90 <= lat_v <= 90 and -180 <= lon_v <= 180):
                         resp = {"error": "lat/lon out of range"}
                     else:
-                        nm = str(data.get("name") or f"Shared {lat_v:.2f},{lon_v:.2f}")[:40]
+                        nm = str(data.get("name") or "").strip()
+                        if not nm:
+                            nm = _reverse_geocode(lat_v, lon_v) or f"Shared {lat_v:.2f},{lon_v:.2f}"
+                        nm = nm[:40]
                         tmp_p = f"{LOCATION_OVERRIDE_PATH}.tmp.{os.getpid()}"
                         with open(tmp_p, "w", encoding="utf-8") as f:
                             json.dump({"lat": lat_v, "lon": lon_v, "name": nm, "ts": time.time()}, f)
