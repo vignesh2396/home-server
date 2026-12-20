@@ -1436,6 +1436,29 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_update_result_is_reported_once(self):
+        bot = self.bot
+        with tempfile.TemporaryDirectory() as td:
+            orig_base, orig_send = bot._STATE_BASE, bot.send_message
+            sent = []
+            try:
+                bot._STATE_BASE = td
+                bot.send_message = lambda token, chat, text, reply_markup=None: sent.append(text)
+                path = os.path.join(td, "update_status.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"ts": bot.time.time(), "ok": True, "message": "Update OK - abc deployed", "reported": False}, f)
+                bot.report_last_update("tok", "123", attempts=1, delay=0)
+                # Second run must not repeat it (reported flag)
+                bot.report_last_update("tok", "123", attempts=1, delay=0)
+                # Old results are ignored
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"ts": bot.time.time() - 3 * 3600, "ok": True, "message": "old", "reported": False}, f)
+                bot.report_last_update("tok", "123", attempts=1, delay=0)
+            finally:
+                bot._STATE_BASE, bot.send_message = orig_base, orig_send
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Update OK", sent[0])
+
     def test_remote_ops_helpers(self):
         bot = self.bot
         # Only allowlisted actions can be extracted from AI text
