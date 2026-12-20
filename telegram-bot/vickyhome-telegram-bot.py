@@ -205,6 +205,7 @@ _TGBOT_KNOWN_KEYS = {
     "SECURITY_MEDIA_ARCHIVE", "SECURITY_MEDIA_DIR", "SECURITY_MEDIA_MAX_PCT",
     "SECURITY_MEDIA_TARGET_PCT", "SECURITY_RECORD_MODE", "SECURITY_CONTINUOUS_KEEP_HOURS",
     "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
+    "SECURITY_CAM_EXPOSURE", "SECURITY_CAM_GAIN",
     "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
 }
@@ -902,8 +903,32 @@ def _supported_ctrls(list_output):
     }
 
 
-def apply_camera_controls(device_path):
-    """Best-effort auto lighting: backlight compensation + full auto exposure when supported."""
+def _camera_ctl_values(cfg):
+    """Explicit camera settings from config: SECURITY_CAM_EXPOSURE / SECURITY_CAM_GAIN.
+
+    "auto" keeps the driver's automatic control; a number switches to manual.
+    """
+    cfg = cfg or {}
+    vals = {}
+    try:
+        exp = str(cfg.get("SECURITY_CAM_EXPOSURE", "auto")).strip().lower()
+        if exp not in ("auto", "", "0"):
+            exp_val = max(5, min(2500, int(float(exp))))
+            vals["auto_exposure"] = 1
+            vals["exposure_time_absolute"] = exp_val
+    except (TypeError, ValueError):
+        pass
+    try:
+        gain = str(cfg.get("SECURITY_CAM_GAIN", "auto")).strip().lower()
+        if gain not in ("auto", ""):
+            vals["gain"] = max(0, min(255, int(float(gain))))
+    except (TypeError, ValueError):
+        pass
+    return vals
+
+
+def apply_camera_controls(device_path, cfg=None):
+    """Best-effort lighting: backlight compensation, auto exposure (or configured manual)."""
     applied = []
     try:
         out = subprocess.run(
@@ -915,6 +940,7 @@ def apply_camera_controls(device_path):
     ctrls = _supported_ctrls(out)
     if not ctrls:
         return applied
+    wanted = _camera_ctl_values(cfg)
 
     def ctl(name, value):
         try:
@@ -929,18 +955,20 @@ def apply_camera_controls(device_path):
 
     if "exposure_auto_priority" in ctrls:
         ctl("exposure_auto_priority", 0)   # let exposure_auto actually apply
-    if "exposure_auto" in ctrls:
+    if "exposure_auto" in ctrls and "auto_exposure" not in wanted:
         ctl("exposure_auto", 3)            # aperture priority = full auto
+    for name, value in wanted.items():
+        ctl(name, value)
     if "backlight_compensation" in ctrls:
         ctl("backlight_compensation", 1)   # subject against a bright window
     return applied
 
 
-def _apply_camera_controls_once(device_path):
+def _apply_camera_controls_once(device_path, cfg=None):
     if device_path in _CAMERA_CTRLS_APPLIED:
         return
     _CAMERA_CTRLS_APPLIED.add(device_path)
-    applied = apply_camera_controls(device_path)
+    applied = apply_camera_controls(device_path, cfg)
     if applied:
         print(f"[camera] auto lighting on {device_path}: {', '.join(applied)}", file=sys.stderr, flush=True)
 
@@ -1230,7 +1258,7 @@ def _open_security_stream(device, width=640, height=480, fps=None, max_frames=No
     Probes smaller capture sizes and upscales when the USB link corrupts big
     frames (e.g. USB/IP passthrough); downstream code always sees width x height.
     """
-    _apply_camera_controls_once(device)
+    _apply_camera_controls_once(device, load_conf())
     last_err = "no frames received"
     sizes = [(int(width), int(height))]
     for sw, sh in CAPTURE_FALLBACK_SIZES:

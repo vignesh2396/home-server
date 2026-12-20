@@ -51,6 +51,8 @@ Notifications: `/security_notify on|off` toggles Telegram messages at runtime (p
 | `SECURITY_SCHEDULE` | Auto arm/disarm window `HH:MM-HH:MM` |
 | `TECH_NEWS_*` | `MAX_PER_RUN`, `MAX_PER_FEED`, `MAX_AGE_HOURS`, `QUIET_HOURS`, `INCLUDE`, `EXCLUDE` |
 | `SECURITY_NIGHT_AUTO`, `SECURITY_DARK_LUMA` | Low-light detection (defaults `1`, `40`) |
+| `SECURITY_BRIGHT_LUMA` | Bright-light threshold for stricter detection (default `170`) |
+| `SECURITY_CAM_EXPOSURE`, `SECURITY_CAM_GAIN` | `auto` (default) or manual values (e.g. `166` / `100`) |
 | `PANEL_API_PORT` | Local control API for the desktop panel (default `8766`, binds 127.0.0.1) |
 | `AI_SYSTEM_CONTEXT` | `1` (default) lets `/ai` see a compact server context - no news, no credentials |
 

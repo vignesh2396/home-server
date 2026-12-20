@@ -72,3 +72,8 @@ SPACE_ALERTS=1
 # SECURITY_NIGHT_AUTO=1
 # SECURITY_DARK_LUMA=40
 # SECURITY_BRIGHT_LUMA=170   # above this, stricter thresholds fight sun glare
+#
+# Camera exposure/gain ("auto" = driver automatic). A manual exposure like 166
+# keeps detail in a bright window (measured) but darkens shadows at night.
+# SECURITY_CAM_EXPOSURE=auto
+# SECURITY_CAM_GAIN=auto
