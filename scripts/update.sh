@@ -182,6 +182,18 @@ install -m 0644 "${REPO_DIR}/udev/99-usb-webcam-power.rules" /etc/udev/rules.d/9
 udevadm control --reload-rules 2>/dev/null || true
 systemctl daemon-reload
 
+# Exact per-action sudo rules for the remote ops menu (one command each, no wildcards)
+if id -u vickybot >/dev/null 2>&1; then
+    cat > /etc/sudoers.d/vickyhome-bot <<'EOF'
+vickybot ALL=(root) NOPASSWD: /usr/bin/systemctl start vickyhome-update.service, /usr/bin/systemctl start vickyhome-cleanup.service, /usr/bin/systemctl start vickyhome-reboot.service, /usr/bin/systemctl start vickyhome-backup.service, /usr/bin/systemctl restart vickyhome-telegram-bot.service
+EOF
+    chmod 0440 /etc/sudoers.d/vickyhome-bot
+    if ! visudo -c -f /etc/sudoers.d/vickyhome-bot >/dev/null 2>&1; then
+        rm -f /etc/sudoers.d/vickyhome-bot
+        echo "  ! sudoers rule invalid - remote ops actions will be denied."
+    fi
+fi
+
 echo "[5/5] Restarting updated background services..."
 systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
 
