@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for remote ops requests from the bot
+
+[Path]
+PathExists=/var/lib/vickyhome-tgbot/ops_request.json
+Unit=vickyhome-ops.service
+
+[Install]
+WantedBy=paths.target

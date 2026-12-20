@@ -4686,20 +4686,23 @@ def _send_scheduled_report(token, chat_id, text, label):
 
 # ================= REMOTE OPS (allowlisted actions + AI context) =================
 # The AI can only ever trigger these reviewed actions - never arbitrary commands.
+# Actions are requests only: the bot (sandboxed, NoNewPrivileges) writes
+# /var/lib/vickyhome-tgbot/ops_request.json and a root path unit
+# (vickyhome-ops.path -> vickyhome-ops.service) validates and executes them.
 REMOTE_ACTIONS = {
     "update": {
         "label": "Update laptop",
-        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-update.service"],
+        "request": "update",
         "confirm": "Pull and deploy the latest version on the laptop? Tests run afterwards and it auto-rolls back on failure.",
     },
     "backup": {
         "label": "Backup configs",
-        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-backup.service"],
+        "request": "backup",
         "confirm": "Run the config backup now?",
     },
     "cleanup": {
         "label": "Disk cleanup",
-        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-cleanup.service"],
+        "request": "cleanup",
         "confirm": "Run the safe disk cleanup now?",
     },
     "reload_camera": {
@@ -4709,15 +4712,16 @@ REMOTE_ACTIONS = {
     },
     "restart_bot": {
         "label": "Restart bot",
-        "sudo": ["/usr/bin/systemctl", "restart", "vickyhome-telegram-bot.service"],
+        "request": "restart_bot",
         "confirm": "Restart the Telegram bot service? It reconnects in a few seconds.",
     },
     "reboot": {
         "label": "Reboot laptop",
-        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-reboot.service"],
+        "request": "reboot",
         "confirm": "Reboot the laptop now? The bot stays offline until it boots again.",
     },
 }
+OPS_REQUEST_PATH = os.path.join(_STATE_BASE, "ops_request.json")
 
 _ACTION_RE = re.compile(r"\[\[ACTION:([a-z_]+)\]\]", re.IGNORECASE)
 
@@ -4764,20 +4768,15 @@ def _run_remote_action(action):
         except Exception as e:
             return f"Camera reload error: {e}"
     try:
-        res = subprocess.run(
-            ["sudo", "-n"] + spec["sudo"],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        _atomic_json_write(
+            OPS_REQUEST_PATH,
+            {"action": spec["request"], "ts": int(time.time())},
+            prefix="opsreq_", mode=0o644,
         )
-        if res.returncode == 0:
-            extra = " The result will arrive as a message when it finishes." if action == "update" else ""
-            return f"{spec['label']}: started.{extra}"
-        low = (res.stdout or "").lower()
-        if "password is required" in low or "a terminal is required" in low:
-            return f"{spec['label']}: permission denied - re-run install.sh to add the sudo rule."
-        out = (res.stdout or "").strip().splitlines()[-1:] or ["failed"]
-        return f"{spec['label']}: failed ({out[0][:200]})"
     except Exception as e:
         return f"{spec['label']}: error ({e})"
+    extra = " The result will arrive as a message when it finishes." if action == "update" else ""
+    return f"{spec['label']}: queued.{extra}"
 
 
 def build_ai_context():

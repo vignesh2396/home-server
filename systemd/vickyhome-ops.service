@@ -1,0 +1,6 @@
+[Unit]
+Description=Dispatch a remote ops request (allowlisted action requested by the bot)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vickyhome-ops-dispatch.sh
