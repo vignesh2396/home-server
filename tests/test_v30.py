@@ -86,6 +86,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
             REPO_ROOT / "telegram-bot" / "vickyhome_news.py",
+            REPO_ROOT / "telegram-bot" / "vickyhome_camera.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-auth-alert.py",
             REPO_ROOT / "windows-launcher" / "vickyhome_launcher.py",
         ]

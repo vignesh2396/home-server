@@ -3272,6 +3272,21 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
             return
 
+        if parsed.path == "/api/push/list":
+            subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+            self._send_json({
+                "count": len(subs),
+                "subscriptions": [
+                    {
+                        "endpoint": s.get("endpoint", ""),
+                        "host": urllib.parse.urlparse(s.get("endpoint", "")).netloc,
+                        "ts": s.get("ts", ""),
+                    }
+                    for s in subs
+                ],
+            })
+            return
+
         if parsed.path == "/api/push/status":
             st = push_status()
             if st["available"]:
@@ -3611,6 +3626,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button class="btn-green" onclick="enablePush()">Enable Push</button>
         <button class="btn-muted" onclick="testPush()">Test</button>
       </div>
+      <div id="pushList" style="margin-top:8px;"><div class="list-sub">Loading devices...</div></div>
     </div>
 
     <div class="card">
@@ -3921,12 +3937,29 @@ function urlB64ToUint8Array(base64) {{
 }}
 async function refreshPushLbl() {{
   const el = document.getElementById("pushLbl");
-  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; return; }}
+  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; refreshPushList(); return; }}
   try {{
     const d = await (await fetch(apiUrl("push/status"))).json();
     el.textContent = d.subscriptions + " device(s)";
   }} catch (e) {{ el.textContent = "--"; }}
+  refreshPushList();
 }}
+async function refreshPushList() {{
+  try {{
+    const d = await (await fetch(apiUrl("push/list"))).json();
+    const box = document.getElementById("pushList");
+    if (!d.subscriptions || !d.subscriptions.length) {{
+      box.innerHTML = '<div class="list-sub">No devices subscribed.</div>';
+      return;
+    }}
+    box.innerHTML = d.subscriptions.map(s =>
+      '<div class="list-item"><div class="list-main"><div class="list-title">' + esc(s.host) +
+      '</div><div class="list-sub">' + esc(s.ts) + '</div></div>' +
+      '<button class="mini-btn btn-red" data-ep="' + esc(s.endpoint) + '" onclick="removePush(this.dataset.ep)">Remove</button></div>'
+    ).join("");
+  }} catch (e) {{}}
+}}
+function removePush(ep) {{ postApi("push/remove", {{endpoint: ep}}, refreshPushLbl); }}
 async function enablePush() {{
   if (!pushSupported()) {{ showToast("Push needs HTTPS on this page"); return; }}
   try {{
@@ -4108,6 +4141,12 @@ refreshPushLbl();
             elif endpoint == "flights/toggle":
                 STATE.flight_map_toggle_req = True
                 resp = {"status": "Toggled flight map"}
+            elif endpoint == "push/remove":
+                target = str(data.get("endpoint", "")).strip()
+                subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+                kept = [s for s in subs if target and s.get("endpoint") != target]
+                vickyhome_push.save_subscriptions(PUSH_SUBS_PATH, kept)
+                resp = {"status": f"Removed {len(subs) - len(kept)} device(s)"}
             elif endpoint == "push/subscribe":
                 ok_p, msg_p, count_p = vickyhome_push.add_subscription(PUSH_SUBS_PATH, data)
                 resp = {"status": f"{msg_p} ({count_p})"} if ok_p else {"error": msg_p}

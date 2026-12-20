@@ -166,6 +166,7 @@ if ask_yes "[5/8] Install Hardened Telegram Bot, OpenCV Security Cam, SSH/sudo A
 
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_news.py" /usr/local/bin/vickyhome_news.py
+    install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_camera.py" /usr/local/bin/vickyhome_camera.py
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_objects.py" /usr/local/bin/vickyhome_objects.py
     install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py
 

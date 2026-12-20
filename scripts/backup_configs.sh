@@ -15,11 +15,13 @@ if [ "${EUID}" -ne 0 ]; then
     exit 1
 fi
 
-ENCRYPT=0
+# auto = encrypt whenever a passphrase source exists (recommended)
+ENCRYPT=auto
 POS_USER=""
 for arg in "$@"; do
     case "$arg" in
         --encrypt) ENCRYPT=1 ;;
+        --no-encrypt) ENCRYPT=0 ;;
         *) POS_USER="$arg" ;;
     esac
 done
@@ -94,8 +96,14 @@ tar -czf "$ARCHIVE" "${EXISTING[@]}" 2>/dev/null
 chmod 0600 "$ARCHIVE"
 echo "Created config backup: ${ARCHIVE} (${#EXISTING[@]} files)"
 
-if [ "$ENCRYPT" -eq 1 ]; then
+HAS_PASSPHRASE=0
+if [ -n "${VICKYHOME_BACKUP_PASSPHRASE:-}" ] || [ -r "$BACKUP_PASSPHRASE_FILE" ]; then
+    HAS_PASSPHRASE=1
+fi
+if [ "$ENCRYPT" = "1" ] || { [ "$ENCRYPT" = "auto" ] && [ "$HAS_PASSPHRASE" -eq 1 ]; }; then
     encrypt_archive "$ARCHIVE" || true
+elif [ "$ENCRYPT" = "auto" ]; then
+    echo "Tip: create ${BACKUP_PASSPHRASE_FILE} (0600) or set VICKYHOME_BACKUP_PASSPHRASE to encrypt archives automatically."
 fi
 
 # Retain only the newest KEEP_COUNT archives (plaintext or encrypted)
