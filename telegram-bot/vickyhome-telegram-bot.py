@@ -30,6 +30,8 @@ _HERE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _HERE_DIR not in sys.path:
     sys.path.insert(0, _HERE_DIR)
 import vickyhome_news  # noqa: E402
+import vickyhome_objects  # noqa: E402
+from vickyhome_objects import load_object_detector  # noqa: E402
 from vickyhome_news import (  # noqa: E402
     DEFAULT_TECH_NEWS_FEEDS,
     GITHUB_TRENDING_FEEDS,
@@ -206,6 +208,7 @@ _TGBOT_KNOWN_KEYS = {
     "SECURITY_MEDIA_TARGET_PCT", "SECURITY_RECORD_MODE", "SECURITY_CONTINUOUS_KEEP_HOURS",
     "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
     "SECURITY_CAM_EXPOSURE", "SECURITY_CAM_GAIN",
+    "SECURITY_OBJECT_MODEL", "SECURITY_OBJECT_WEIGHTS", "SECURITY_OBJECT_CONF", "SECURITY_OBJECT_CLASSES",
     "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
 }
@@ -229,6 +232,7 @@ def validate_conf(cfg):
         "SECURITY_MOTION_IDLE_SECONDS", "SECURITY_MAX_CLIP_MINUTES", "SECURITY_SEGMENT_SECONDS",
         "SECURITY_MIN_FREE_MB", "SECURITY_MEDIA_MAX_PCT", "SECURITY_MEDIA_TARGET_PCT",
         "SECURITY_CONTINUOUS_KEEP_HOURS", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
+        "SECURITY_OBJECT_CONF",
         "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     ):
         val = cfg.get(key, "")
@@ -2229,6 +2233,26 @@ class SecurityMonitor:
                         stream_w, stream_h, fps=fps, segment_seconds=max(60, segment_sec or 120)
                     )
 
+                # Optional object/animal tagging on motion frames (cv2.dnn, model not bundled).
+                obj_detector = None
+                obj_model = str(cfg.get("SECURITY_OBJECT_MODEL", "") or "").strip()
+                if obj_model:
+                    try:
+                        obj_detector = load_object_detector(
+                            obj_model,
+                            str(cfg.get("SECURITY_OBJECT_WEIGHTS", "") or ""),
+                            conf=float(cfg.get("SECURITY_OBJECT_CONF", 0.35) or 0.35),
+                            classes=tuple(
+                                k.strip().lower()
+                                for k in str(cfg.get("SECURITY_OBJECT_CLASSES", "")).split(",")
+                                if k.strip()
+                            ),
+                        )
+                    except (TypeError, ValueError):
+                        obj_detector = None
+                    if obj_detector is not None:
+                        print(f"[objects] detector loaded: {obj_model}", file=sys.stderr, flush=True)
+
                 pre_buf = deque(maxlen=max(6, int(round(fps * 1.8))))
                 warmup_left = 10
                 motion_hits = 0
@@ -2379,17 +2403,33 @@ class SecurityMonitor:
                                 if wt >= 0.25:
                                     person_boxes.append((int(rx * sx), int(ry * sy), int(rw * sx), int(rh * sy)))
 
+                        obj_labels = []
+                        obj_boxes = []
+                        if obj_detector is not None:
+                            t_obj = time.time()
+                            try:
+                                for label, _oconf, (ox1, oy1, ox2, oy2) in obj_detector.detect(frame):
+                                    obj_labels.append(label.upper())
+                                    obj_boxes.append((ox1, oy1, ox2 - ox1, oy2 - oy1, label.upper(), (244, 114, 182)))
+                            except Exception as oe:
+                                print(f"[objects] detect error: {oe}", file=sys.stderr, flush=True)
+                            infer_ms = (time.time() - t_obj) * 1000.0
+                            if infer_ms > 500:
+                                print(f"[objects] slow inference: {infer_ms:.0f} ms", file=sys.stderr, flush=True)
+
                         draw_boxes = []
                         for x, y, bw, bh in motion_boxes[:5]:
                             draw_boxes.append((x, y, bw, bh, "MOTION", (0, 195, 255)))
                         for x, y, bw, bh in person_boxes[:4]:
                             draw_boxes.append((x, y, bw, bh, "PERSON", (34, 197, 94)))
+                        draw_boxes.extend(obj_boxes[:6])
 
-                        ev_type = "PERSON" if person_boxes else "MOTION"
+                        ev_type = "PERSON" if person_boxes else ("OBJECT" if obj_boxes else "MOTION")
                         ts_disp = datetime.datetime.now().strftime("%d %b %Y, %I:%M:%S %p")
                         detail_s = (
                             f"{len(person_boxes)} person box(es), {len(motion_boxes)} motion zone(s), "
                             f"coverage={motion_frac * 100:.1f}%"
+                            + (f" objects={','.join(sorted(set(obj_labels)))}" if obj_labels else "")
                             + (" \u00b7 night" if is_dark else "")
                         )
                         banner = (
@@ -2400,6 +2440,8 @@ class SecurityMonitor:
                         annotated = _stamp_security_frame(_tone_map_frame(frame), banner, bar_color=(153, 27, 27), boxes=draw_boxes)
                         ok_jpg, jpg_buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
                         snap_caption = f"SECURITY ALERT: {banner}\nTime: {ts_disp}\nCamera: USB HD Webcam"
+                        if obj_labels:
+                            snap_caption += f"\nObjects: {', '.join(sorted(set(obj_labels)))}"
                         threading.Thread(
                             target=push_dash_security_alert,
                             args=(cfg, f"{banner} ({ts_disp[-11:]})", "SECURITY", "urgent", 90),

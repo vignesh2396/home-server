@@ -54,6 +54,7 @@ do_rollback() {
     for bin in \
         vickyhome-telegram-bot.py \
         vickyhome_news.py \
+        vickyhome_objects.py \
         vickyhome-auth-alert.py \
         vickyhome-ai-healer.py \
         health_watchdog.sh \
@@ -109,6 +110,7 @@ python3 -m py_compile \
     "${REPO_DIR}/dashboard/vickyhome_push.py" \
     "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" \
     "${REPO_DIR}/telegram-bot/vickyhome_news.py" \
+    "${REPO_DIR}/telegram-bot/vickyhome_objects.py" \
     "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" \
     "${REPO_DIR}/scripts/vickyhome-ai-healer.py"
 for shf in \
@@ -127,7 +129,7 @@ bash "${REPO_DIR}/scripts/backup_configs.sh" "${TARGET_USER}" || true
 [ -f "${TARGET_HOME}/vickyhome_theme.py" ] && cp -p "${TARGET_HOME}/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_theme.py.bak"
 [ -f "${TARGET_HOME}/vickyhome_util.py" ] && cp -p "${TARGET_HOME}/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py.bak"
 [ -f "${TARGET_HOME}/vickyhome_push.py" ] && cp -p "${TARGET_HOME}/vickyhome_push.py" "${TARGET_HOME}/vickyhome_push.py.bak"
-for bin in vickyhome-telegram-bot.py vickyhome_news.py vickyhome-auth-alert.py vickyhome-ai-healer.py health_watchdog.sh backup_configs.sh; do
+for bin in vickyhome-telegram-bot.py vickyhome_news.py vickyhome_objects.py vickyhome-auth-alert.py vickyhome-ai-healer.py health_watchdog.sh backup_configs.sh; do
     [ -f "/usr/local/bin/${bin}" ] && cp -p "/usr/local/bin/${bin}" "/usr/local/bin/${bin}.bak"
 done
 
@@ -152,6 +154,7 @@ chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HO
 
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_news.py" /usr/local/bin/vickyhome_news.py
+install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_objects.py" /usr/local/bin/vickyhome_objects.py
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py
 install -m 0755 "${REPO_DIR}/scripts/vickyhome-ai-healer.py" /usr/local/bin/vickyhome-ai-healer.py
 install -m 0755 "${REPO_DIR}/scripts/health_watchdog.sh" /usr/local/bin/health_watchdog.sh

@@ -77,3 +77,10 @@ SPACE_ALERTS=1
 # keeps detail in a bright window (measured) but darkens shadows at night.
 # SECURITY_CAM_EXPOSURE=auto
 # SECURITY_CAM_GAIN=auto
+#
+# Optional object/animal tagging on motion frames (models are NOT bundled):
+#   ONNX (YOLO, 80 classes):  SECURITY_OBJECT_MODEL=/home/<user>/models/yolov8n.onnx
+#   Caffe (MobileNet-SSD, 20): SECURITY_OBJECT_MODEL=/home/<user>/models/deploy.prototxt
+#                             SECURITY_OBJECT_WEIGHTS=/home/<user>/models/mobilenet_iter_73000.caffemodel
+# SECURITY_OBJECT_CONF=0.35
+# SECURITY_OBJECT_CLASSES=person,dog,cat   # empty = every class

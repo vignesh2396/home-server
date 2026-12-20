@@ -53,6 +53,9 @@ Notifications: `/security_notify on|off` toggles Telegram messages at runtime (p
 | `SECURITY_NIGHT_AUTO`, `SECURITY_DARK_LUMA` | Low-light detection (defaults `1`, `40`) |
 | `SECURITY_BRIGHT_LUMA` | Bright-light threshold for stricter detection (default `170`) |
 | `SECURITY_CAM_EXPOSURE`, `SECURITY_CAM_GAIN` | `auto` (default) or manual values (e.g. `166` / `100`) |
+| `SECURITY_OBJECT_MODEL` | Optional ONNX (YOLO) or prototxt (MobileNet-SSD) path - enables object/animal tagging |
+| `SECURITY_OBJECT_WEIGHTS` | Caffemodel path (SSD only) |
+| `SECURITY_OBJECT_CONF`, `SECURITY_OBJECT_CLASSES` | Confidence threshold (0.35) / comma list of classes to keep (empty = all) |
 | `PANEL_API_PORT` | Local control API for the desktop panel (default `8766`, binds 127.0.0.1) |
 | `AI_SYSTEM_CONTEXT` | `1` (default) lets `/ai` see a compact server context - no news, no credentials |
 

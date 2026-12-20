@@ -1786,6 +1786,36 @@ class TestFullStackV19(unittest.TestCase):
             finally:
                 self.bot.vickyhome_news.TECH_NEWS_CONFIG_PATH = orig
 
+    def test_object_detector_helpers(self):
+        objs = _load_module("objects_test", REPO_ROOT / "telegram-bot" / "vickyhome_objects.py")
+        self.assertAlmostEqual(objs._iou((0, 0, 10, 10), (0, 0, 10, 10)), 1.0)
+        self.assertEqual(objs._iou((0, 0, 10, 10), (20, 20, 30, 30)), 0.0)
+        boxes = [(0, 0, 10, 10), (1, 1, 11, 11), (50, 50, 60, 60)]
+        self.assertEqual(objs._nms(boxes, [0.9, 0.8, 0.7]), [0, 2])
+
+        # MobileNet-SSD rows are [img_id, class_id, conf, x1, y1, x2, y2]:
+        # background class skipped, low confidence dropped
+        ssd = [[[
+            [0, 0, 0.99, 0.1, 0.1, 0.2, 0.2],
+            [0, 15, 0.80, 0.1, 0.1, 0.3, 0.3],
+            [0, 12, 0.10, 0.5, 0.5, 0.6, 0.6],
+        ]]]
+        dets = objs.parse_ssd_output(ssd, conf_threshold=0.35)
+        self.assertEqual([d[0] for d in dets], ["person"])
+
+        # YOLO: per-column best class above the threshold
+        rows = [[100.0, 300.0], [100.0, 300.0], [40.0, 40.0], [40.0, 40.0]]
+        rows += [[0.0, 0.0] for _ in range(80)]
+        rows[4 + 0] = [0.9, 0.2]    # person
+        rows[4 + 16] = [0.1, 0.6]   # dog
+        dets = objs.parse_yolo_output([rows], conf_threshold=0.35)
+        self.assertEqual([d[0] for d in dets], ["person", "dog"])
+
+        # Class filter and graceful missing-model handling
+        self.assertEqual([d[0] for d in objs.filter_classes(dets, ["dog"])], ["dog"])
+        self.assertEqual(len(objs.filter_classes(dets, [])), len(dets))
+        self.assertIsNone(objs.load_object_detector("/nonexistent/model.onnx"))
+
     def test_telegram_security_schedule_and_auth_helpers(self):
         sched = self.bot.parse_security_schedule("23:00-06:00")
         self.assertTrue(self.bot.is_in_schedule(23 * 60 + 30, *sched))
