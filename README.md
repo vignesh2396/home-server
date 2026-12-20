@@ -387,9 +387,12 @@ On a real laptop this is unnecessary - the webcam is detected directly.
 
 ## 7. Maintenance & Ops
 
+**Remote ops from Telegram:** send `/ops` for a button menu (update, backup, disk cleanup, reload camera, restart bot, reboot). Every action needs a confirmation tap and is backed by one exact sudo rule per systemd unit - the AI can only ever *propose* these same actions, never run anything else. `/update` style updates run with `--verify`: the test suite runs after deploying and the previous version is restored automatically on failure; the result is sent to Telegram.
+
 | Task | Command |
 | :--- | :--- |
 | Safe update (pull, backup, validate, deploy) | `sudo bash scripts/update.sh` |
+| Verified update with auto-rollback | `sudo bash scripts/update.sh --verify` |
 | Roll back the last update | `sudo bash scripts/update.sh --rollback` |
 | Backup private configs (keeps last 7 archives) | `sudo bash scripts/backup_configs.sh` |
 | Package configs for a new machine (or restore them) | `sudo bash scripts/migrate_to_new_machine.sh` → `--restore <archive>` |
