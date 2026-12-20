@@ -3804,6 +3804,160 @@ _COMPASS_ANGLES = {
 }
 
 
+MAP_TILE_CACHE = os.path.join(_STATE_BASE, "map_tiles")
+MAP_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+MAP_TILE_UA = {"User-Agent": "vickyhome-flight-bot/1.0 (home server; personal use)"}
+
+
+def _latlon_to_world_px(lat, lon, zoom):
+    """Web-Mercator world pixel coordinates at a zoom level."""
+    lat = max(-85.0511, min(85.0511, float(lat)))
+    n = 256.0 * (2 ** int(zoom))
+    x = (float(lon) + 180.0) / 360.0 * n
+    y = (1.0 - math.log(math.tan(math.radians(lat)) + 1.0 / math.cos(math.radians(lat))) / math.pi) / 2.0 * n
+    return x, y
+
+
+def _pick_map_zoom(span_km, lat, target_px=420, min_z=8, max_z=17):
+    """Zoom level where span_km covers roughly target_px on screen."""
+    span_m = max(0.5, float(span_km)) * 1000.0
+    mpp0 = 156543.03392 * math.cos(math.radians(max(-85.0, min(85.0, float(lat)))))
+    try:
+        z = math.log2(max(1e-9, mpp0 * float(target_px) / span_m))
+    except (ValueError, ZeroDivisionError):
+        return 13
+    return int(max(min_z, min(max_z, round(z))))
+
+
+def _fetch_map_tile(z, x, y, timeout=8):
+    """Cached OSM tile PNG bytes, or None."""
+    path = os.path.join(MAP_TILE_CACHE, str(z), str(x), f"{y}.png")
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(MAP_TILE_URL.format(z=z, x=x, y=y), headers=MAP_TILE_UA)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return data
+    except Exception:
+        return None
+
+
+def render_flight_map_animation(fl, loc="Chennai", size=(640, 480), frames=12):
+    """Animated OSM map of the flight with a moving trail, as an MP4. None = fallback."""
+    try:
+        from io import BytesIO as _BIO
+        from PIL import Image, ImageDraw, ImageFont
+    except Exception:
+        return None
+    try:
+        W, H = size
+        plane_lat, plane_lon = float(fl.get("lat")), float(fl.get("lon"))
+    except (TypeError, ValueError):
+        return None
+    dist = max(0.1, float(fl.get("dist_km") or 0.1))
+    brg = math.radians(_COMPASS_ANGLES.get(str(fl.get("compass") or "N").upper(), 0.0))
+    home_lat = plane_lat - (dist / 111.32) * math.cos(brg)
+    home_lon = plane_lon - (dist / (111.32 * max(0.2, math.cos(math.radians(plane_lat))))) * math.sin(brg)
+
+    mid_lat, mid_lon = (home_lat + plane_lat) / 2.0, (home_lon + plane_lon) / 2.0
+    zoom = _pick_map_zoom(max(2.0, dist * 2.4), mid_lat, target_px=min(W, H) * 0.7)
+    mx, my = _latlon_to_world_px(mid_lat, mid_lon, zoom)
+    x0, y0 = mx - W / 2.0, my - H / 2.0
+
+    base = Image.new("RGB", (W, H), (14, 22, 36))
+    pasted = 0
+    t_x0, t_y0 = int(x0 // 256), int(y0 // 256)
+    t_x1, t_y1 = int((x0 + W) // 256), int((y0 + H) // 256)
+    if (t_x1 - t_x0 + 1) * (t_y1 - t_y0 + 1) > 24:
+        return None  # too many tiles - something is off, fall back
+    for tx in range(t_x0, t_x1 + 1):
+        for ty in range(t_y0, t_y1 + 1):
+            raw = _fetch_map_tile(zoom, tx, ty)
+            if not raw:
+                continue
+            try:
+                tile = Image.open(_BIO(raw)).convert("RGB")
+                base.paste(tile, (int(tx * 256 - x0), int(ty * 256 - y0)))
+                pasted += 1
+            except Exception:
+                continue
+    if pasted == 0:
+        return None  # offline or tiles blocked - use the radar card instead
+
+    def to_xy(lat, lon):
+        wx, wy = _latlon_to_world_px(lat, lon, zoom)
+        return wx - x0, wy - y0
+
+    hx, hy = to_xy(home_lat, home_lon)
+    px, py = to_xy(plane_lat, plane_lon)
+
+    try:
+        f_big = ImageFont.truetype("DejaVuSans-Bold.ttf", 20)
+        f_small = ImageFont.truetype("DejaVuSans.ttf", 11)
+    except Exception:
+        f_big = f_small = ImageFont.load_default()
+
+    tmpdir = tempfile.mkdtemp(prefix="flightanim_", dir=SECURITY_WORK_DIR if os.path.isdir(SECURITY_WORK_DIR) else None)
+    try:
+        for i in range(frames):
+            frac = i / float(max(1, frames - 1))
+            img = base.copy().convert("RGBA")
+            ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
+            d.rectangle((0, 0, W, 34), fill=(6, 13, 26, 235))
+            d.rectangle((0, H - 44, W, H), fill=(6, 13, 26, 235))
+            d.text((14, 8), "FLIGHT MAP", font=f_big, fill=(56, 189, 248, 255))
+            d.text((W - 14, 12), f"from {loc}", font=f_small, fill=(148, 163, 184, 255), anchor="ra")
+
+            # Trail grows from home to the plane over the clip
+            tx_, ty_ = hx + (px - hx) * frac, hy + (py - hy) * frac
+            d.line((hx, hy, tx_, ty_), fill=(245, 158, 11, 255), width=3)
+            # Home
+            d.ellipse((hx - 6, hy - 6, hx + 6, hy + 6), fill=(239, 68, 68, 255), outline=(254, 240, 138, 255), width=2)
+            d.text((hx + 9, hy + 7), "HOME", font=f_small, fill=(252, 165, 165, 255))
+            # Plane pulses
+            pr = 8 + (i % 4) * 2
+            d.ellipse((px - pr, py - pr, px + pr, py + pr), outline=(56, 189, 248, 200), width=2)
+            d.ellipse((px - 7, py - 7, px + 7, py + 7), fill=(56, 189, 248, 255), outline=(255, 255, 255, 255), width=2)
+
+            code = fl.get("iata") or fl.get("callsign") or "Aircraft"
+            d.text((14, H - 38), f"{code}  \u2022  {dist:.1f} km {fl.get('compass', '')}  \u2022  {int(fl.get('alt_ft') or 0):,} ft",
+                   font=f_small, fill=(248, 250, 252, 255))
+            # OSM tile usage policy requires attribution
+            d.text((W - 8, H - 6), "\u00a9 OpenStreetMap contributors", font=f_small,
+                   fill=(120, 130, 150, 255), anchor="rs")
+            img.alpha_composite(ov)
+            img.convert("RGB").save(os.path.join(tmpdir, f"f{i:03d}.png"))
+        out_path = os.path.join(tmpdir, "anim.mp4")
+        res = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-framerate", "5",
+             "-i", os.path.join(tmpdir, "f%03d.png"),
+             "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+             "-preset", "ultrafast", "-threads", "2", "-crf", "26",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120,
+        )
+        if res.returncode != 0 or not os.path.exists(out_path):
+            print(f"[flight anim] ffmpeg failed: {(res.stderr or b'')[-160:]}", file=sys.stderr, flush=True)
+            return None
+        with open(out_path, "rb") as f:
+            return f.read()
+    except Exception as e:
+        print(f"[flight anim] {e}", file=sys.stderr, flush=True)
+        return None
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def render_flight_location_card(fl, loc="Chennai", size=(640, 480)):
     """Radar-style card showing an aircraft relative to home. Returns JPEG bytes or None."""
     try:
@@ -3905,14 +4059,25 @@ def flight_alert_worker(cfg, token, chat_id):
                     continue
                 seen[hx] = now
                 card = format_flight_card(fl, loc)
-                img = render_flight_location_card(fl, loc)
                 sent = False
-                if img:
-                    try:
-                        send_photo(token, chat_id, img, caption=card[:1024])
-                        sent = True
-                    except Exception as pe:
-                        print(f"[flight photo error] {pe}", file=sys.stderr, flush=True)
+                # Preferred: short animated map clip (falls back to the radar photo, then text)
+                if str(live_cfg.get("FLIGHT_MAP_MEDIA", "1")).strip() != "0":
+                    vid = render_flight_map_animation(fl, loc)
+                    if vid:
+                        try:
+                            send_video(token, chat_id, vid, caption=card[:1024], duration=3,
+                                       width=640, height=480, timeout=90)
+                            sent = True
+                        except Exception as ve:
+                            print(f"[flight video error] {ve}", file=sys.stderr, flush=True)
+                if not sent:
+                    img = render_flight_location_card(fl, loc)
+                    if img:
+                        try:
+                            send_photo(token, chat_id, img, caption=card[:1024])
+                            sent = True
+                        except Exception as pe:
+                            print(f"[flight photo error] {pe}", file=sys.stderr, flush=True)
                 if not sent:
                     send_message(token, chat_id, card)
         except Exception as e:
