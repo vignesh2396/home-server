@@ -204,7 +204,7 @@ _TGBOT_KNOWN_KEYS = {
     "SECURITY_SEGMENT_SECONDS", "SECURITY_MIN_FREE_MB", "SECURITY_STREAM_RES",
     "SECURITY_MEDIA_ARCHIVE", "SECURITY_MEDIA_DIR", "SECURITY_MEDIA_MAX_PCT",
     "SECURITY_MEDIA_TARGET_PCT", "SECURITY_RECORD_MODE", "SECURITY_CONTINUOUS_KEEP_HOURS",
-    "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA",
+    "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
     "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
 }
@@ -227,7 +227,7 @@ def validate_conf(cfg):
         "SECURITY_COOLDOWN", "SECURITY_CLIP_SECONDS", "SECURITY_MIN_AREA", "SECURITY_FPS",
         "SECURITY_MOTION_IDLE_SECONDS", "SECURITY_MAX_CLIP_MINUTES", "SECURITY_SEGMENT_SECONDS",
         "SECURITY_MIN_FREE_MB", "SECURITY_MEDIA_MAX_PCT", "SECURITY_MEDIA_TARGET_PCT",
-        "SECURITY_CONTINUOUS_KEEP_HOURS", "SECURITY_DARK_LUMA",
+        "SECURITY_CONTINUOUS_KEEP_HOURS", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
         "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     ):
         val = cfg.get(key, "")
@@ -890,6 +890,61 @@ def probe_camera_capabilities(device_path):
     return modes
 
 
+_CAMERA_CTRLS_APPLIED = set()
+
+
+def _supported_ctrls(list_output):
+    """Which auto-lighting controls a `v4l2-ctl --list-ctrls` output offers."""
+    wanted = ("exposure_auto", "exposure_auto_priority", "backlight_compensation")
+    return {
+        name for name in wanted
+        if re.search(rf"^\s*{re.escape(name)}\s+0x", list_output or "", re.M)
+    }
+
+
+def apply_camera_controls(device_path):
+    """Best-effort auto lighting: backlight compensation + full auto exposure when supported."""
+    applied = []
+    try:
+        out = subprocess.run(
+            ["v4l2-ctl", "-d", device_path, "--list-ctrls"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
+        ).stdout or ""
+    except Exception:
+        return applied
+    ctrls = _supported_ctrls(out)
+    if not ctrls:
+        return applied
+
+    def ctl(name, value):
+        try:
+            res = subprocess.run(
+                ["v4l2-ctl", "-d", device_path, "-c", f"{name}={value}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+            if res.returncode == 0:
+                applied.append(f"{name}={value}")
+        except Exception:
+            pass
+
+    if "exposure_auto_priority" in ctrls:
+        ctl("exposure_auto_priority", 0)   # let exposure_auto actually apply
+    if "exposure_auto" in ctrls:
+        ctl("exposure_auto", 3)            # aperture priority = full auto
+    if "backlight_compensation" in ctrls:
+        ctl("backlight_compensation", 1)   # subject against a bright window
+    return applied
+
+
+def _apply_camera_controls_once(device_path):
+    if device_path in _CAMERA_CTRLS_APPLIED:
+        return
+    _CAMERA_CTRLS_APPLIED.add(device_path)
+    applied = apply_camera_controls(device_path)
+    if applied:
+        print(f"[camera] auto lighting on {device_path}: {', '.join(applied)}", file=sys.stderr, flush=True)
+
+
 def parse_res_spec(spec):
     """'1280x720' -> (1280, 720); 'auto'/'max'/empty/invalid -> None."""
     m = re.match(r"^\s*(\d+)\s*x\s*(\d+)\s*$", str(spec or ""))
@@ -965,6 +1020,7 @@ def capture_snapshot(device=None, fallback_device=None, resolution="auto", skip_
         resolved, _ = resolve_v4l_device(device or "", fallback_device)
         if not resolved:
             return None, NO_CAMERA_MSG
+        _apply_camera_controls_once(resolved)
         # Preferred path: OpenCV/MJPG (whole frames even on flaky USB links; also used by
         # the security monitor). fswebcam stays as fallback when OpenCV is unavailable.
         width, height = _parse_resolution(resolution)
@@ -1174,6 +1230,7 @@ def _open_security_stream(device, width=640, height=480, fps=None, max_frames=No
     Probes smaller capture sizes and upscales when the USB link corrupts big
     frames (e.g. USB/IP passthrough); downstream code always sees width x height.
     """
+    _apply_camera_controls_once(device)
     last_err = "no frames received"
     sizes = [(int(width), int(height))]
     for sw, sh in CAPTURE_FALLBACK_SIZES:
@@ -1434,6 +1491,90 @@ def archive_security_media(data, ext, tag="", media_dir=None, max_pct=80.0, targ
     except Exception as e:
         print(f"[security archive error] {e}", file=sys.stderr, flush=True)
         return None
+
+
+_CLAHE = None
+
+
+def _get_clahe():
+    global _CLAHE
+    if _CLAHE is None and cv2 is not None:
+        _CLAHE = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    return _CLAHE
+
+
+def _tone_strength(mean_luma):
+    """Pure: 0-1 enhancement strength - stronger the further the scene is from mid-gray."""
+    try:
+        return max(0.0, min(1.0, abs(float(mean_luma) - 128.0) / 128.0 + 0.15))
+    except (TypeError, ValueError):
+        return 0.15
+
+
+def _tone_map_frame(frame):
+    """Adaptive contrast/backlight enhancement for the image that gets sent to the user."""
+    try:
+        clahe = _get_clahe()
+        if clahe is None or frame is None:
+            return frame
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        strength = _tone_strength(float(gray.mean()))
+        if strength <= 0.16:
+            return frame
+        lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        l_mix = cv2.addWeighted(l_ch, 1.0 - strength, clahe.apply(l_ch), strength, 0)
+        return cv2.cvtColor(cv2.merge((l_mix, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+    except Exception:
+        return frame
+
+
+def _adaptive_fg_threshold(mean_luma, dark_luma=40.0, bright_luma=170.0):
+    """Pure: (foreground cutoff, extra min-area multiplier) tuned to scene brightness."""
+    try:
+        m = float(mean_luma)
+    except (TypeError, ValueError):
+        return 200, 1.0
+    if m < float(dark_luma):
+        return 200, 2.0      # night: noisy, require bigger blobs
+    if m >= float(bright_luma):
+        return 230, 1.5      # bright sun: stricter cutoff, bigger blobs
+    return 200, 1.0
+
+
+def _update_motion_tracks(tracks, boxes, max_dist=40.0, min_frames=3, min_shift=6.0):
+    """Pure: match blobs to previous tracks; returns (tracks, confirmed_boxes).
+
+    A blob is confirmed only when it persisted for min_frames AND its centroid
+    actually moved (min_shift px total) - wind flicker jumps around instead.
+    """
+    updated = []
+    confirmed = []
+    used = set()
+    for box in boxes or []:
+        try:
+            x, y, w, h = box
+        except (TypeError, ValueError):
+            continue
+        cx, cy = x + w / 2.0, y + h / 2.0
+        best_i, best_d = None, float(max_dist)
+        for i, tr in enumerate(tracks or []):
+            if i in used:
+                continue
+            d = ((tr["cx"] - cx) ** 2 + (tr["cy"] - cy) ** 2) ** 0.5
+            if d < best_d:
+                best_d, best_i = d, i
+        if best_i is not None:
+            used.add(best_i)
+            tr = tracks[best_i]
+            shift = tr["shift"] + best_d
+            frames = tr["frames"] + 1
+        else:
+            shift, frames = 0.0, 1
+        updated.append({"cx": cx, "cy": cy, "shift": shift, "frames": frames})
+        if frames >= min_frames and shift >= min_shift:
+            confirmed.append(box)
+    return updated, confirmed
 
 
 def _night_detection_params(mean_luma, dark_luma=40.0, night_auto=True):
@@ -1789,7 +1930,7 @@ class SecurityMonitor:
                 with self._frame_lock:
                     fr = self._latest_frame.copy() if (self._latest_frame is not None and (time.time() - self._latest_ts) < 5.0) else None
                 if fr is not None:
-                    stamped = _stamp_security_frame(fr, "LIVE SNAPSHOT [ARMED]", bar_color=(20, 48, 36))
+                    stamped = _stamp_security_frame(_tone_map_frame(fr), "LIVE SNAPSHOT [ARMED]", bar_color=(20, 48, 36))
                     ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 85])
                     if ok_enc:
                         return buf.tobytes(), None
@@ -1815,7 +1956,7 @@ class SecurityMonitor:
                 if not ok_r or tmp_fr is None:
                     break
                 fr = tmp_fr
-            stamped = _stamp_security_frame(fr, "SECURITY SNAPSHOT [ON-DEMAND]", bar_color=(15, 23, 42))
+            stamped = _stamp_security_frame(_tone_map_frame(fr), "SECURITY SNAPSHOT [ON-DEMAND]", bar_color=(15, 23, 42))
             ok_enc, buf = cv2.imencode(".jpg", stamped, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if not ok_enc:
                 return None, "Failed to encode snapshot JPEG."
@@ -2034,12 +2175,12 @@ class SecurityMonitor:
                 kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
                 hog = cv2.HOGDescriptor()
                 hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
-                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
                 night_auto = str(cfg.get("SECURITY_NIGHT_AUTO", "1")).strip() != "0"
                 try:
                     dark_luma = float(cfg.get("SECURITY_DARK_LUMA", 40) or 40)
+                    bright_luma = float(cfg.get("SECURITY_BRIGHT_LUMA", 170) or 170)
                 except ValueError:
-                    dark_luma = 40.0
+                    dark_luma, bright_luma = 40.0, 170.0
 
                 # 24/7 CCTV mode: one always-on encoder; segments are archived as
                 # continuous/, and any segment that saw motion is also kept as motion/.
@@ -2051,6 +2192,7 @@ class SecurityMonitor:
                 pre_buf = deque(maxlen=max(6, int(round(fps * 1.8))))
                 warmup_left = 10
                 motion_hits = 0
+                motion_tracks = []
                 pending_fr = first_fr
 
                 while not self._stop_evt.is_set():
@@ -2116,12 +2258,12 @@ class SecurityMonitor:
                     # OpenCV motion + conditional HOG person detection
                     small = cv2.resize(frame, (320, 240))
                     gray_small = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                    is_dark, area_mult, use_hog = _night_detection_params(
-                        float(gray_small.mean()), dark_luma, night_auto
-                    )
+                    mean_luma = float(gray_small.mean())
+                    is_dark, area_mult, use_hog = _night_detection_params(mean_luma, dark_luma, night_auto)
+                    fg_cut, bright_area_mult = _adaptive_fg_threshold(mean_luma, dark_luma, bright_luma)
                     if is_dark:
                         # Low light: normalize contrast + stronger blur to suppress gain noise
-                        blur = cv2.GaussianBlur(clahe.apply(gray_small), (7, 7), 0)
+                        blur = cv2.GaussianBlur(_get_clahe().apply(gray_small), (7, 7), 0)
                     else:
                         blur = cv2.GaussianBlur(small, (5, 5), 0)
                     fg = bg_sub.apply(blur, learningRate=0.08 if warmup_left > 0 else 0.015)
@@ -2130,7 +2272,7 @@ class SecurityMonitor:
                         warmup_left -= 1
                         continue
 
-                    fg_bin = ((fg > 200).astype(np.uint8)) * 255
+                    fg_bin = ((fg > fg_cut).astype(np.uint8)) * 255
                     fg_bin = cv2.erode(fg_bin, kernel, iterations=1)
                     fg_bin = cv2.dilate(fg_bin, kernel, iterations=2)
                     cnt_res = cv2.findContours(fg_bin, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -2142,7 +2284,7 @@ class SecurityMonitor:
                     sy = frame.shape[0] / 240.0
                     motion_boxes = []
                     total_area = 0.0
-                    eff_min_area = min_area_small * area_mult
+                    eff_min_area = min_area_small * area_mult * bright_area_mult
                     for c in contours:
                         area = cv2.contourArea(c)
                         if area < eff_min_area:
@@ -2150,6 +2292,10 @@ class SecurityMonitor:
                         total_area += area
                         x, y, bw, bh = cv2.boundingRect(c)
                         motion_boxes.append((int(x * sx), int(y * sy), int(bw * sx), int(bh * sy)))
+
+                    # Wind/leaves flicker without coherent movement: only blobs that
+                    # persist and actually shift are treated as motion.
+                    motion_tracks, motion_boxes = _update_motion_tracks(motion_tracks, motion_boxes)
 
                     motion_frac = total_area / float(320 * 240)
                     if motion_boxes and motion_frac < 0.90:
@@ -2211,7 +2357,7 @@ class SecurityMonitor:
                             if person_boxes
                             else f"MOTION DETECTED ({motion_frac * 100:.1f}%)"
                         )
-                        annotated = _stamp_security_frame(frame, banner, bar_color=(153, 27, 27), boxes=draw_boxes)
+                        annotated = _stamp_security_frame(_tone_map_frame(frame), banner, bar_color=(153, 27, 27), boxes=draw_boxes)
                         ok_jpg, jpg_buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
                         snap_caption = f"SECURITY ALERT: {banner}\nTime: {ts_disp}\nCamera: USB HD Webcam"
                         threading.Thread(

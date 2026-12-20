@@ -71,3 +71,4 @@ SPACE_ALERTS=1
 # Best night results come from an IR-capable camera + IR lamp, or continuous mode.
 # SECURITY_NIGHT_AUTO=1
 # SECURITY_DARK_LUMA=40
+# SECURITY_BRIGHT_LUMA=170   # above this, stricter thresholds fight sun glare
