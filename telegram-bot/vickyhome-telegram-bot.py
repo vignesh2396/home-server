@@ -176,6 +176,7 @@ BOT_COMMANDS = [
     {"command": "snap", "description": "Take a live photo from auto-detected webcam"},
     {"command": "flights", "description": "Live planes within 10 km of Chennai"},
     {"command": "radar", "description": "Flight radar range (5/10/25/50/100 km or in/out)"},
+    {"command": "location", "description": "Share/track current location (radar follows you)"},
     {"command": "recap", "description": "Today's 10 km Chennai flight recap"},
     {"command": "sky", "description": "Local sky, ISS overhead & ISRO Sriharikota"},
     {"command": "briefing", "description": "Local weather, health & AdGuard summary"},
@@ -2582,6 +2583,7 @@ def cmd_help(_cfg):
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
         "/night <on|off|toggle> - Minimal Night Clock screen\n"
         "/radar [5|10|25|50|100|in|out] - Flight radar range & zoom\n"
+        "/location [lat,lon|clear] - Share current location (or send a Telegram Location pin)\n"
         "/ops - Remote maintenance menu (update, backup, cleanup, reload camera, restart, reboot)\n\n"
         "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
@@ -2790,6 +2792,35 @@ def cmd_radar(cfg, arg):
     if isinstance(res, dict) and res.get("error"):
         return res["error"]
     return res.get("status", "Radar updated") if isinstance(res, dict) else "Radar updated"
+
+
+def cmd_location(cfg, arg):
+    a = (arg or "").strip()
+    if a.lower() in ("clear", "reset", "home", "off"):
+        res, err = dash_api(cfg, "/api/location", method="POST", payload={"clear": True})
+        return f"Dashboard error: {err}" if err else res.get("status", "Location reset")
+    if a:
+        parts = a.replace(" ", ",").split(",")
+        try:
+            lat, lon = float(parts[0]), float(parts[1])
+        except (IndexError, ValueError):
+            return "Usage: /location <lat>,<lon> | /location clear - or send a Telegram Location pin"
+        res, err = dash_api(cfg, "/api/location", method="POST", payload={"lat": lat, "lon": lon})
+        if err:
+            return f"Dashboard error: {err}"
+        return res.get("status", "Location set") if isinstance(res, dict) else "Location set"
+    st, err = dash_api(cfg, "/api/location", method="GET")
+    if err:
+        return f"Dashboard error: {err}"
+    src = "shared" if st.get("override") else "home"
+    try:
+        coords = f"{float(st.get('lat')):.4f}, {float(st.get('lon')):.4f}"
+    except (TypeError, ValueError):
+        coords = "--"
+    return (
+        f"Location: {st.get('name')} ({coords}) [{src}]\n"
+        f"Valid for: {st.get('ttl_hours')}h | Send a Location pin, /location <lat>,<lon> or /location clear"
+    )
 
 
 def cmd_theme(cfg, arg):
@@ -4702,6 +4733,22 @@ def handle_message(cfg, token, owner_chat_id, msg):
         )
         return
 
+    # Telegram Location pin: the wall follows you while travelling (TTL)
+    loc = msg.get("location")
+    if isinstance(loc, dict):
+        try:
+            lat, lon = float(loc.get("latitude")), float(loc.get("longitude"))
+        except (TypeError, ValueError):
+            send_message(token, owner_chat_id, "Could not read that location.")
+            return
+        res, err = dash_api(cfg, "/api/location", method="POST", payload={"lat": lat, "lon": lon})
+        if err:
+            send_message(token, owner_chat_id, f"Location share failed: {err}")
+        else:
+            msg_loc = res.get("status", "Location updated") if isinstance(res, dict) else "Location updated"
+            send_message(token, owner_chat_id, msg_loc + "\nRadar & weather follow this until the TTL expires.")
+        return
+
     text = (msg.get("text") or "").strip()
     if not text:
         return
@@ -4796,6 +4843,8 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_technews(cfg, rest)
     elif head == "/radar":
         reply = cmd_radar(cfg, rest)
+    elif head == "/location":
+        reply = cmd_location(cfg, rest)
     elif head in ("/ops", "/maintenance"):
         reply = "Remote ops - choose an action (allowlisted, confirmation required):"
         reply_markup = build_ops_menu_keyboard()

@@ -7,7 +7,8 @@ Every runtime setting lives in one of these files. Examples ship in `config/` an
 
 | Section / key | Meaning |
 | :--- | :--- |
-| `location_name`, `latitude`, `longitude` | Place shown and used for weather, flights, sky |
+| `location_name`, `latitude`, `longitude` | Home place used for weather, flights, sky (a shared Telegram/Phone location overrides it temporarily) |
+| `LOCATION_TTL_HOURS` | How long a shared location stays active (default `24`, `0` = until cleared) |
 | `time_format_24h`, `temperature_unit`, `theme`, `weather_accent` | Display basics (`theme`: auto/day/evening/night/oled) |
 | `pages_enabled` | Which slides exist: `main`, `weather`, `system`, `money`, `sky`, `flight`, `photos`, `security` (default `main, sky, flight`) |
 | `page_cycle_seconds` / `extra_page_display_seconds` | Main-slide dwell time / other slides |

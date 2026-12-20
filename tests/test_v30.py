@@ -646,6 +646,40 @@ class TestFullStackV19(unittest.TestCase):
         clean_issues = [i for i in self.dash.validate_config(clean) if "latitude" not in i and "longitude" not in i]
         self.assertEqual(clean_issues, [])
 
+    def test_effective_location_override(self):
+        dash = self.dash
+        with tempfile.TemporaryDirectory() as td:
+            orig = dash.LOCATION_OVERRIDE_PATH
+            try:
+                dash.LOCATION_OVERRIDE_PATH = os.path.join(td, "loc.json")
+                cfg = {"latitude": 13.08, "longitude": 80.27, "location_name": "Home", "LOCATION_TTL_HOURS": 24}
+                self.assertEqual(dash.effective_location(cfg), (13.08, 80.27, "Home"))
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"lat": 19.07, "lon": 72.87, "name": "Mumbai", "ts": time.time()}, f)
+                self.assertEqual(dash.effective_location(cfg), (19.07, 72.87, "Mumbai"))
+                # Stale override -> home again
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"lat": 19.07, "lon": 72.87, "name": "Mumbai", "ts": time.time() - 25 * 3600}, f)
+                self.assertEqual(dash.effective_location(cfg)[2], "Home")
+                # Invalid coordinates are ignored
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"lat": 999, "lon": 0, "name": "Bad", "ts": time.time()}, f)
+                self.assertEqual(dash.effective_location(cfg)[2], "Home")
+                # Corrupt file -> home
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    f.write("{nope")
+                self.assertEqual(dash.effective_location(cfg)[2], "Home")
+                # TTL 0 = never expires
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"lat": 19.07, "lon": 72.87, "name": "Mumbai", "ts": 1}, f)
+                self.assertEqual(dash.effective_location(dict(cfg, LOCATION_TTL_HOURS=0))[2], "Mumbai")
+                # Nameless override gets a readable fallback name
+                with open(dash.LOCATION_OVERRIDE_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"lat": 12.9, "lon": 79.9, "ts": time.time()}, f)
+                self.assertIn("Shared", dash.effective_location(cfg)[2])
+            finally:
+                dash.LOCATION_OVERRIDE_PATH = orig
+
     def test_remote_pwa_events_config_and_logs(self):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             self._req("/api/status", token="WRONG_TOKEN")
@@ -668,9 +702,11 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("Sky Dome", html_s)
         for gone_page in (1, 2, 3, 6):
             self.assertNotIn(f'id="pg{gone_page}"', html_s)
-        # Live wall preview card is present
+        # Live wall preview and location cards are present
         self.assertIn('id="pvImg"', html_s)
         self.assertIn("/api/preview", html_s)
+        self.assertIn('id="locLbl"', html_s)
+        self.assertIn("shareLocation", html_s)
         # Removed remote cards stay removed
         for gone_card in ("mgCanvas", "Banner Message", "Countdown Timer", "briSlider", "Display, Theme"):
             self.assertNotIn(gone_card, html_s)
