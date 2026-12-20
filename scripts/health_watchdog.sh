@@ -129,7 +129,35 @@ if [ -n "${disk_pct:-}" ] && [ "$disk_pct" -ge "$DISK_WARN_PCT" ] 2>/dev/null; t
     fi
 fi
 
-# 4. Clock sanity: a running NTP daemon that is NOT synchronized means wrong timers,
+# 4. Camera present while security is armed?
+SEC_STATE="/var/lib/vickyhome-tgbot/security_state.json"
+if [ -f "$SEC_STATE" ] && python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("armed") else 1)' "$SEC_STATE" 2>/dev/null; then
+    if ! ls /dev/video* >/dev/null 2>&1; then
+        if can_notify "camera_missing"; then
+            send_notice "Camera Missing" "Security is ARMED but no /dev/video* device exists - check the USB webcam."
+        fi
+    fi
+fi
+
+# 5. Last remote update failed?
+UPD_STATUS="/var/lib/vickyhome-tgbot/update_status.json"
+if [ -f "$UPD_STATUS" ]; then
+    upd_msg="$(python3 - "$UPD_STATUS" <<'PY' 2>/dev/null || true
+import json, sys, time
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+if not d.get("ok") and time.time() - float(d.get("ts", 0)) < 7 * 86400:
+    print(str(d.get("message", "update failed"))[:180])
+PY
+)"
+    if [ -n "$upd_msg" ] && can_notify "update_failed"; then
+        send_notice "Last Update Failed" "$upd_msg"
+    fi
+fi
+
+# 6. Clock sanity: a running NTP daemon that is NOT synchronized means wrong timers,
 #    quiet hours and celebration countdowns. Skipped when no NTP daemon is active, and
 #    in WSL (it inherits the Windows clock; systemd-timesyncd there reports "no" falsely).
 #    CLOCK_CHECK_FORCE=1 tests the check inside WSL.

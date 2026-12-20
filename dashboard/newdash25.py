@@ -309,6 +309,50 @@ def effective_location(cfg=None):
         return home
 
 
+GEOCODE_CACHE_PATH = os.path.join(CACHE_DIR, "geocode_cache.json")
+
+
+def _reverse_geocode(lat, lon, timeout=3):
+    """Best-effort place name for coordinates (Nominatim, cached). Never raises."""
+    key = f"{float(lat):.3f},{float(lon):.3f}"
+    try:
+        with open(GEOCODE_CACHE_PATH, "r", encoding="utf-8") as f:
+            cache = json.load(f)
+        if isinstance(cache, dict) and key in cache:
+            return str(cache[key])
+    except Exception:
+        cache = {}
+    try:
+        url = (
+            "https://nominatim.openstreetmap.org/reverse?"
+            + urllib.parse.urlencode({"format": "jsonv2", "lat": key.split(",")[0], "lon": key.split(",")[1], "zoom": 12})
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "vickyhome-dashboard/1.0 (personal home server)"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        addr = data.get("address") or {}
+        parts = [
+            addr.get("suburb") or addr.get("neighbourhood") or addr.get("village") or addr.get("town"),
+            addr.get("city") or addr.get("state_district") or addr.get("state"),
+        ]
+        name = ", ".join(p for p in parts if p) or (data.get("name") or "")
+    except Exception:
+        name = ""
+    if name:
+        try:
+            if not isinstance(cache, dict):
+                cache = {}
+            cache[key] = name
+            trimmed = dict(sorted(cache.items())[-100:])
+            tmp = f"{GEOCODE_CACHE_PATH}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(trimmed, f)
+            os.replace(tmp, GEOCODE_CACHE_PATH)
+        except Exception:
+            pass
+    return name
+
+
 def validate_config(cfg):
     """Warn about invalid dashboard config values and repair what is safe. Returns the issue list."""
     issues = []
@@ -3228,6 +3272,21 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 self.wfile.write(b"<h3>Access Denied: Invalid or missing token</h3>")
             return
 
+        if parsed.path == "/api/push/list":
+            subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+            self._send_json({
+                "count": len(subs),
+                "subscriptions": [
+                    {
+                        "endpoint": s.get("endpoint", ""),
+                        "host": urllib.parse.urlparse(s.get("endpoint", "")).netloc,
+                        "ts": s.get("ts", ""),
+                    }
+                    for s in subs
+                ],
+            })
+            return
+
         if parsed.path == "/api/push/status":
             st = push_status()
             if st["available"]:
@@ -3340,14 +3399,21 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/location":
             lat, lon, name = effective_location()
             override = False
+            expires_in_h = None
             try:
                 with open(LOCATION_OVERRIDE_PATH, "r", encoding="utf-8") as f:
-                    override = json.load(f).get("lat") is not None
+                    ov = json.load(f)
+                override = ov.get("lat") is not None
+                ttl = CONFIG.get("LOCATION_TTL_HOURS", 24)
+                ttl = 24 if ttl is None else float(ttl)
+                if override and ttl > 0:
+                    expires_in_h = round(max(0.0, ttl - (time.time() - float(ov.get("ts", 0))) / 3600.0), 1)
             except Exception:
                 override = False
             self._send_json({
                 "lat": lat, "lon": lon, "name": name, "override": override,
                 "ttl_hours": CONFIG.get("LOCATION_TTL_HOURS", 24),
+                "expires_in_hours": expires_in_h,
             })
             return
 
@@ -3560,6 +3626,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         <button class="btn-green" onclick="enablePush()">Enable Push</button>
         <button class="btn-muted" onclick="testPush()">Test</button>
       </div>
+      <div id="pushList" style="margin-top:8px;"><div class="list-sub">Loading devices...</div></div>
     </div>
 
     <div class="card">
@@ -3870,12 +3937,29 @@ function urlB64ToUint8Array(base64) {{
 }}
 async function refreshPushLbl() {{
   const el = document.getElementById("pushLbl");
-  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; return; }}
+  if (!pushSupported()) {{ el.textContent = "needs HTTPS"; refreshPushList(); return; }}
   try {{
     const d = await (await fetch(apiUrl("push/status"))).json();
     el.textContent = d.subscriptions + " device(s)";
   }} catch (e) {{ el.textContent = "--"; }}
+  refreshPushList();
 }}
+async function refreshPushList() {{
+  try {{
+    const d = await (await fetch(apiUrl("push/list"))).json();
+    const box = document.getElementById("pushList");
+    if (!d.subscriptions || !d.subscriptions.length) {{
+      box.innerHTML = '<div class="list-sub">No devices subscribed.</div>';
+      return;
+    }}
+    box.innerHTML = d.subscriptions.map(s =>
+      '<div class="list-item"><div class="list-main"><div class="list-title">' + esc(s.host) +
+      '</div><div class="list-sub">' + esc(s.ts) + '</div></div>' +
+      '<button class="mini-btn btn-red" data-ep="' + esc(s.endpoint) + '" onclick="removePush(this.dataset.ep)">Remove</button></div>'
+    ).join("");
+  }} catch (e) {{}}
+}}
+function removePush(ep) {{ postApi("push/remove", {{endpoint: ep}}, refreshPushLbl); }}
 async function enablePush() {{
   if (!pushSupported()) {{ showToast("Push needs HTTPS on this page"); return; }}
   try {{
@@ -4057,6 +4141,12 @@ refreshPushLbl();
             elif endpoint == "flights/toggle":
                 STATE.flight_map_toggle_req = True
                 resp = {"status": "Toggled flight map"}
+            elif endpoint == "push/remove":
+                target = str(data.get("endpoint", "")).strip()
+                subs = vickyhome_push.load_subscriptions(PUSH_SUBS_PATH)
+                kept = [s for s in subs if target and s.get("endpoint") != target]
+                vickyhome_push.save_subscriptions(PUSH_SUBS_PATH, kept)
+                resp = {"status": f"Removed {len(subs) - len(kept)} device(s)"}
             elif endpoint == "push/subscribe":
                 ok_p, msg_p, count_p = vickyhome_push.add_subscription(PUSH_SUBS_PATH, data)
                 resp = {"status": f"{msg_p} ({count_p})"} if ok_p else {"error": msg_p}
@@ -4078,7 +4168,10 @@ refreshPushLbl();
                     elif not (-90 <= lat_v <= 90 and -180 <= lon_v <= 180):
                         resp = {"error": "lat/lon out of range"}
                     else:
-                        nm = str(data.get("name") or f"Shared {lat_v:.2f},{lon_v:.2f}")[:40]
+                        nm = str(data.get("name") or "").strip()
+                        if not nm:
+                            nm = _reverse_geocode(lat_v, lon_v) or f"Shared {lat_v:.2f},{lon_v:.2f}"
+                        nm = nm[:40]
                         tmp_p = f"{LOCATION_OVERRIDE_PATH}.tmp.{os.getpid()}"
                         with open(tmp_p, "w", encoding="utf-8") as f:
                             json.dump({"lat": lat_v, "lon": lon_v, "name": nm, "ts": time.time()}, f)

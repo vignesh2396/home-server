@@ -86,6 +86,7 @@ class TestSyntaxAndBMP(unittest.TestCase):
             REPO_ROOT / "cinema" / "vickyhome-cinema.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-telegram-bot.py",
             REPO_ROOT / "telegram-bot" / "vickyhome_news.py",
+            REPO_ROOT / "telegram-bot" / "vickyhome_camera.py",
             REPO_ROOT / "telegram-bot" / "vickyhome-auth-alert.py",
             REPO_ROOT / "windows-launcher" / "vickyhome_launcher.py",
         ]
@@ -1046,6 +1047,13 @@ class TestFullStackV19(unittest.TestCase):
         self.assertGreater(z_close, z_wide)          # smaller area -> closer zoom
         self.assertTrue(8 <= z_wide <= 17 and 8 <= z_close <= 17)
         self.assertEqual(self.bot._pick_map_zoom(10, 13.08, min_z=12, max_z=12), 12)
+        # Progressive trail reveal for the animation
+        pts = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]
+        self.assertEqual(self.bot._progressive_points(pts, 0.0), pts[:2])
+        self.assertEqual(self.bot._progressive_points(pts, 1.0), pts)
+        self.assertEqual(len(self.bot._progressive_points(pts, 0.5)), 3)
+        self.assertEqual(self.bot._progressive_points([], 1.0), [])
+        self.assertEqual(self.bot._progressive_points(pts, "bad"), pts)
 
         # Flight alert location card renders a real JPEG (home + aircraft direction/distance)
         card = self.bot.render_flight_location_card(

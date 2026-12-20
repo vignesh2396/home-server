@@ -220,6 +220,21 @@ camera benchmark on the laptop to settle the 720p-vs-Atom question with data.
 2. **P1**: probe cache (#3), bot news module (#5), PWA push (#6).
 3. **P2**: security slide (#7), docs (#8), full-profile E2E (#9) when hardware is stable.
 
+## Review #3 status (2026-12-20)
+
+| # | Item | Status |
+| :-- | :--- | :--- |
+| 1 | YOLOv8n ONNX object model | BLOCKED - public ONNX URLs need HuggingFace auth, no pip to export; the ONNX loader is ready (`SECURITY_OBJECT_MODEL=...yolov8n.onnx` works once you have the file) |
+| 2 | Reverse-geocoded locations + TTL countdown | DONE (`7dbd73c`) - Nominatim cached, soft-fail |
+| 3 | Real trail history in the flight map | DONE (`7dbd73c`) - progressive reveal of the tracked trail, synthetic fallback |
+| 4 | Bot modularization phase 2 | DONE - `vickyhome_camera.py` (V4L2/USB camera detection, 190 lines); installer/updater deploy it |
+| 5 | Push device management | DONE - `/api/push/list` + `push/remove` + device list in the Phone Remote |
+| 6 | Panel camera preview | DONE (already existed as the Snap test button in the panel) |
+| 7 | Watchdog camera + update-health checks | DONE - alerts when armed without a camera, or when the last update failed (<7 days) |
+| 8 | `scripts/laptop_setup.sh` | DONE - lid ignore, suspend mask, LightDM autologin (`--no-autologin` opt-out) |
+| 9 | Backup encrypted by default | DONE - auto-encrypts when a passphrase source exists, `--no-encrypt` opt-out |
+| 10 | Multi-camera | WAITING for the second (IR) camera hardware |
+
 ## Next development steps (approved 2026-12-18)
 
 In the user's chosen order:
