@@ -1581,6 +1581,16 @@ class TestFullStackV19(unittest.TestCase):
         self.assertGreater(bot._tone_strength(5), bot._tone_strength(128))
         self.assertEqual(bot._tone_strength("bad"), 0.15)
 
+        # Camera exposure/gain config: auto by default, clamped manual values
+        self.assertEqual(bot._camera_ctl_values({}), {})
+        self.assertEqual(bot._camera_ctl_values({"SECURITY_CAM_EXPOSURE": "auto", "SECURITY_CAM_GAIN": "auto"}), {})
+        self.assertEqual(
+            bot._camera_ctl_values({"SECURITY_CAM_EXPOSURE": "166", "SECURITY_CAM_GAIN": "100"}),
+            {"auto_exposure": 1, "exposure_time_absolute": 166, "gain": 100},
+        )
+        self.assertEqual(bot._camera_ctl_values({"SECURITY_CAM_EXPOSURE": "5000"})["exposure_time_absolute"], 2500)
+        self.assertEqual(bot._camera_ctl_values({"SECURITY_CAM_EXPOSURE": "bad"}), {})
+
         # v4l2 control parsing finds only the auto-lighting controls
         listing = (
             "             brightness 0x00980900 (int)    : min=0 max=255 step=1 default=128 value=128\n"
