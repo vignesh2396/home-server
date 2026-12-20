@@ -28,8 +28,12 @@ SPACE_ALERTS=1
 # TECH_NEWS_INCLUDE=              # only items containing one of these keywords (comma-separated)
 # TECH_NEWS_EXCLUDE=horoscope,astrology,celebrity,gossip
 
-# Optional v1.5 scheduled auto-arm/disarm window for USB security webcam (24h HH:MM-HH:MM, blank=disabled)
+# Optional scheduled auto-arm/disarm window for the USB security webcam (24h HH:MM-HH:MM, blank=disabled)
 # SECURITY_SCHEDULE=23:00-06:00
+#
+# Arm the camera automatically when the bot starts (1 = active by default).
+# Ignored when SECURITY_SCHEDULE is set - the schedule takes over.
+# SECURITY_AUTO_ARM=1
 
 # Optional webcam overrides. Leave both blank to auto-detect: external USB webcam
 # first (e.g. Logitech), built-in camera as fallback, clear warning if neither exists.

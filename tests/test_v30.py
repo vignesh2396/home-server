@@ -1510,6 +1510,12 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(bot._effective_record_mode({"SECURITY_RECORD_MODE": "motion"}, "continuous"), "motion")
         self.assertEqual(bot._effective_record_mode({"SECURITY_RECORD_MODE": "bogus"}, "continuous"), "continuous")
 
+        # Auto-arm at startup: off by default, disabled when a schedule exists
+        self.assertFalse(bot._auto_arm_enabled({}))
+        self.assertTrue(bot._auto_arm_enabled({"SECURITY_AUTO_ARM": "1"}))
+        self.assertFalse(bot._auto_arm_enabled({"SECURITY_AUTO_ARM": "1"}, has_schedule=True))
+        self.assertFalse(bot._auto_arm_enabled({"SECURITY_AUTO_ARM": "0"}))
+
         with tempfile.TemporaryDirectory() as td:
             orig = bot.NOTIFY_QUEUE_PATH
             try:

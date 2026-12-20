@@ -209,6 +209,7 @@ _TGBOT_KNOWN_KEYS = {
     "SECURITY_NIGHT_AUTO", "SECURITY_DARK_LUMA", "SECURITY_BRIGHT_LUMA",
     "SECURITY_CAM_EXPOSURE", "SECURITY_CAM_GAIN",
     "SECURITY_OBJECT_MODEL", "SECURITY_OBJECT_WEIGHTS", "SECURITY_OBJECT_CONF", "SECURITY_OBJECT_CLASSES",
+    "SECURITY_AUTO_ARM",
     "TECH_NEWS_MAX_PER_RUN", "TECH_NEWS_MAX_PER_FEED", "TECH_NEWS_MAX_AGE_HOURS",
     "TECH_NEWS_QUIET_HOURS", "TECH_NEWS_INCLUDE", "TECH_NEWS_EXCLUDE",
 }
@@ -1633,6 +1634,13 @@ def _night_detection_params(mean_luma, dark_luma=40.0, night_auto=True):
     return False, 1.0, True
 
 
+def _auto_arm_enabled(cfg, has_schedule=False):
+    """Arm the camera at startup? An explicit schedule takes over when configured."""
+    if has_schedule:
+        return False
+    return str(cfg.get("SECURITY_AUTO_ARM", "0")).strip() == "1"
+
+
 def _effective_record_mode(cfg, persisted=None):
     """Explicit config wins, then a mode chosen from the offline panel, then motion."""
     explicit = str(cfg.get("SECURITY_RECORD_MODE", "")).strip().lower()
@@ -2990,6 +2998,11 @@ def security_schedule_worker(cfg, token, chat_id):
             in_win = is_in_schedule(cur_m, start_m, end_m)
             if prev_in is None:
                 prev_in = in_win
+                # Started inside the window: arm right away instead of waiting for the next edge.
+                if in_win and not SECURITY_MONITOR.is_armed():
+                    ok, msg = SECURITY_MONITOR.arm(cfg, token, chat_id)
+                    if ok:
+                        send_message(token, chat_id, f"[Scheduled Security] Auto-armed ({cfg.get('SECURITY_SCHEDULE')}).\n{msg}")
             elif in_win and not prev_in:
                 prev_in = True
                 if not SECURITY_MONITOR.is_armed():
@@ -5247,6 +5260,18 @@ def main():
     # Offline control panel: localhost API + catch-up queue (works without internet)
     threading.Thread(target=start_panel_api, daemon=True).start()
     threading.Thread(target=notify_queue_worker, args=(token, chat_id), daemon=True).start()
+
+    # Arm the security camera at startup when configured (SECURITY_AUTO_ARM=1).
+    try:
+        if _auto_arm_enabled(cfg, has_schedule=bool(parse_security_schedule(cfg.get("SECURITY_SCHEDULE", "")))):
+            def _auto_arm():
+                time.sleep(6)  # let the camera enumerate after boot
+                ok, msg = SECURITY_MONITOR.arm(load_conf(), token, chat_id)
+                print(f"[auto-arm] {'armed' if ok else 'failed'}: {msg.splitlines()[0]}", file=sys.stderr, flush=True)
+
+            threading.Thread(target=_auto_arm, daemon=True).start()
+    except Exception as e:
+        print(f"[auto-arm] error: {e}", file=sys.stderr, flush=True)
 
     offset = load_offset()
     poll_backoff = 3

@@ -49,6 +49,7 @@ Every runtime setting lives in one of these files. Examples ship in `config/` an
 
 Notifications: `/security_notify on|off` toggles Telegram messages at runtime (persisted in the security state) - recording and archiving continue either way.
 | `SECURITY_SCHEDULE` | Auto arm/disarm window `HH:MM-HH:MM` |
+| `SECURITY_AUTO_ARM` | `1` = arm the camera when the bot starts (ignored with a schedule) |
 | `TECH_NEWS_*` | `MAX_PER_RUN`, `MAX_PER_FEED`, `MAX_AGE_HOURS`, `QUIET_HOURS`, `INCLUDE`, `EXCLUDE` |
 | `SECURITY_NIGHT_AUTO`, `SECURITY_DARK_LUMA` | Low-light detection (defaults `1`, `40`) |
 | `SECURITY_BRIGHT_LUMA` | Bright-light threshold for stricter detection (default `170`) |
