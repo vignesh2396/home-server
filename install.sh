@@ -129,6 +129,12 @@ if ask_yes "[4/8] Install 5-Slide Fullscreen Wall Dashboard, Phone Remote & X11 
     fi
     mkdir -p "${TARGET_HOME}/.config/autostart"
     cp "${REPO_DIR}/dashboard/dashboard.desktop.example" "${TARGET_HOME}/.config/autostart/dashboard.desktop"
+    # Offline control panel (desktop app, autostarts with the session)
+    if [ -f "${REPO_DIR}/panel/security_panel.py" ]; then
+        install -m 0755 "${REPO_DIR}/panel/security_panel.py" "${TARGET_HOME}/security_panel.py"
+        sed "s|/home/USER/security_panel.py|${TARGET_HOME}/security_panel.py|" \
+            "${REPO_DIR}/panel/security-panel.desktop.example" > "${TARGET_HOME}/.config/autostart/security-panel.desktop"
+    fi
     if [ "$TARGET_USER" != "root" ]; then
         chown -R "${TARGET_USER}:${TARGET_USER}" \
             "${TARGET_HOME}/newdash25.py" \

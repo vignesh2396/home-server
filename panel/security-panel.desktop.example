@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=vickyhome Panel
+Comment=Offline control panel for the security camera
+Exec=/home/USER/security_panel.py
+Icon=camera-video
+Terminal=false
+X-GNOME-Autostart-enabled=true

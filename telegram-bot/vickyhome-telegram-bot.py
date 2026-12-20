@@ -7,6 +7,7 @@ import base64
 from collections import Counter, deque
 import datetime
 import glob
+import hmac
 import html
 import json
 import math
@@ -16,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 import threading
 import time
@@ -1445,6 +1447,16 @@ def _night_detection_params(mean_luma, dark_luma=40.0, night_auto=True):
     return False, 1.0, True
 
 
+def _effective_record_mode(cfg, persisted=None):
+    """Explicit config wins, then a mode chosen from the offline panel, then motion."""
+    explicit = str(cfg.get("SECURITY_RECORD_MODE", "")).strip().lower()
+    if explicit in ("motion", "continuous"):
+        return explicit
+    if persisted in ("motion", "continuous"):
+        return persisted
+    return "motion"
+
+
 def _media_settings_from_cfg(cfg):
     """Effective archive/record settings (defaults applied) - shared by arm() and status."""
     archive_on = str(cfg.get("SECURITY_MEDIA_ARCHIVE", "1")).strip() != "0"
@@ -1644,6 +1656,15 @@ class SecurityMonitor:
             send_fn(token, chat_id, *args, **kwargs)
         except Exception as e:
             print(f"[security telegram error] {e}", file=sys.stderr, flush=True)
+            try:
+                if _is_offline_error(e):
+                    # Offline: keep a summary entry so the user learns about it later.
+                    if send_fn is send_message and args:
+                        queue_notification(str(args[0]))
+                    elif send_fn is send_photo and args:
+                        queue_notification(kwargs.get("caption") or "security alert", jpg_bytes=args[0])
+            except Exception:
+                pass
 
     def arm(self, cfg, token, chat_id):
         if not _ensure_cv2():
@@ -1686,6 +1707,9 @@ class SecurityMonitor:
                 self._cctv_keep_hours,
                 self._record_mode,
             ) = _media_settings_from_cfg(cfg)
+            # No explicit config: honour the mode chosen from the offline panel.
+            persisted_mode = _atomic_json_read(SECURITY_STATE_PATH, {}).get("record_mode")
+            self._record_mode = _effective_record_mode(cfg, persisted_mode)
             self._notify_enabled = _load_notify_setting()
             ready_evt = threading.Event()
             start_status = {"ok": False, "err": "Camera startup timed out."}
@@ -4458,6 +4482,238 @@ def _send_scheduled_report(token, chat_id, text, label):
     sys.exit(1)
 
 
+# ================= OFFLINE CONTROL PANEL (local API + notification queue) =================
+# The desktop panel on the laptop talks to this localhost API (works without internet).
+PANEL_API_PORT = 8766
+PANEL_API_BIND = "127.0.0.1"
+_TELEGRAM_ONLINE = {"ok": False, "ts": 0.0}
+
+NOTIFY_QUEUE_PATH = os.path.join(_STATE_BASE, "notify_queue.json")
+NOTIFY_QUEUE_MAX = 50
+NOTIFY_QUEUE_TTL_HOURS = 48
+_NOTIFY_QUEUE_LOCK = threading.Lock()
+
+
+def _is_offline_error(exc):
+    """Heuristic: was this send failure caused by no internet connection?"""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in (502, 503, 504)
+    return isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError))
+
+
+def load_notify_queue():
+    items = _atomic_json_read(NOTIFY_QUEUE_PATH, [])
+    return [q for q in items if isinstance(q, dict)] if isinstance(items, list) else []
+
+
+def save_notify_queue(items):
+    try:
+        _atomic_json_write(NOTIFY_QUEUE_PATH, list(items)[-NOTIFY_QUEUE_MAX:], prefix="nq_")
+    except Exception as e:
+        print(f"[notify queue save error] {e}", file=sys.stderr, flush=True)
+
+
+def queue_notification(text, jpg_bytes=None, ts=None):
+    """Store an alert that could not be delivered (offline) for a later summary."""
+    now = float(ts or time.time())
+    with _NOTIFY_QUEUE_LOCK:
+        cutoff = now - NOTIFY_QUEUE_TTL_HOURS * 3600
+        items = [q for q in load_notify_queue() if float(q.get("ts", 0)) >= cutoff]
+        entry = {"ts": now, "text": str(text or "")[:400]}
+        if jpg_bytes:
+            entry["jpg"] = base64.b64encode(jpg_bytes).decode("ascii")
+        items.append(entry)
+        save_notify_queue(items)
+        return len(items)
+
+
+def build_notify_summary(items, now=None):
+    """One catch-up message for queued offline alerts."""
+    if not items:
+        return ""
+    stamps = [float(q.get("ts", 0)) for q in items]
+    first = datetime.datetime.fromtimestamp(min(stamps))
+    last = datetime.datetime.fromtimestamp(max(stamps))
+    span = f"{first.strftime('%d %b %H:%M')} - {last.strftime('%d %b %H:%M')}"
+    lines = [f"\U0001F4E1 Back online: {len(items)} security alert(s) while offline ({span})."]
+    latest = (items[-1].get("text") or "").strip()
+    if latest:
+        lines.append(f"Latest: {latest}")
+    lines.append("Clips & photos are saved locally in the security archive.")
+    return "\n".join(lines)
+
+
+def flush_notify_queue(token, chat_id):
+    """Send one catch-up summary when online again. Returns True when the queue was cleared."""
+    with _NOTIFY_QUEUE_LOCK:
+        items = load_notify_queue()
+    if not items:
+        return False
+    try:
+        tg_api(token, "sendMessage", {"chat_id": chat_id, "text": build_notify_summary(items)}, timeout=15)
+    except Exception:
+        return False
+    with _NOTIFY_QUEUE_LOCK:
+        save_notify_queue([])
+    return True
+
+
+def notify_queue_worker(token, chat_id):
+    while True:
+        try:
+            if _TELEGRAM_ONLINE["ok"]:
+                flush_notify_queue(token, chat_id)
+        except Exception as e:
+            _log_throttled("notify_queue", f"[notify queue] {e}", min_interval=600)
+        time.sleep(60)
+
+
+def _panel_status_payload():
+    mon = SECURITY_MONITOR
+    with mon._frame_lock:
+        last_ts = mon._latest_ts
+    cfg = load_conf()
+    media_dir, max_pct, target_pct, keep_hours, mode = _media_settings_from_cfg(cfg)
+    mode = getattr(mon, "_record_mode", mode)
+    disk = {}
+    try:
+        du = shutil.disk_usage(media_dir or _STATE_BASE)
+        disk = {"percent": round(du.used * 100.0 / max(1, du.total), 1), "free_gb": round(du.free / (1024 ** 3), 1)}
+    except Exception:
+        pass
+    cams = sorted(glob.glob("/dev/v4l/by-id/*-video-index0")) or sorted(glob.glob("/dev/video*"))
+    with _NOTIFY_QUEUE_LOCK:
+        queued = len(load_notify_queue())
+    return {
+        "ok": True,
+        "version": BOT_VERSION,
+        "armed": mon.is_armed(),
+        "camera": os.path.basename(cams[0]) if cams else "",
+        "camera_nodes": len(cams),
+        "stream_age_sec": round(max(0.0, time.time() - last_ts), 1) if last_ts else None,
+        "record_mode": mode,
+        "notify": mon.get_notify(),
+        "archive_dir": media_dir,
+        "archive_max_pct": max_pct,
+        "archive_target_pct": target_pct,
+        "archive_keep_hours": keep_hours,
+        "disk": disk,
+        "queue": queued,
+        "telegram_online": bool(_TELEGRAM_ONLINE["ok"]),
+    }
+
+
+class _PanelApiHandler(BaseHTTPRequestHandler):
+    """Localhost control API for the offline desktop panel (works without internet)."""
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _send_json(self, payload, status=200):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_jpeg(self, data):
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authorized(self, parsed):
+        expected = load_conf().get("DASH_TOKEN", "")
+        if not expected:
+            return True  # localhost API with no token configured
+        tok = (self.headers.get("X-Panel-Token") or "").strip()
+        if not tok:
+            tok = (urllib.parse.parse_qs(parsed.query).get("token", [""])[0] or "").strip()
+        return hmac.compare_digest(tok, expected)
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._authorized(parsed):
+            self._send_json({"error": "Unauthorized"}, status=401)
+            return
+        if parsed.path == "/api/status":
+            self._send_json(_panel_status_payload())
+        elif parsed.path == "/api/snap":
+            cfg = load_conf()
+            jpg, err = SECURITY_MONITOR.capture_instant_snapshot(cfg)
+            if jpg:
+                self._send_jpeg(jpg)
+            else:
+                self._send_json({"error": err or "capture failed"}, status=503)
+        else:
+            self._send_json({"error": "Unknown endpoint"}, status=404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._authorized(parsed):
+            self._send_json({"error": "Unauthorized"}, status=401)
+            return
+        length = min(65536, max(0, int(self.headers.get("Content-Length", 0))))
+        body = self.rfile.read(length)
+        try:
+            data = json.loads(body.decode("utf-8")) if body else {}
+        except Exception:
+            data = {}
+        cfg = load_conf()
+        path = parsed.path
+        if path == "/api/security":
+            action = str(data.get("action", "")).strip().lower()
+            token = cfg.get("TELEGRAM_BOT_TOKEN", "")
+            chat_id = cfg.get("TELEGRAM_CHAT_ID", "")
+            if action in ("on", "arm", "start"):
+                ok, msg = SECURITY_MONITOR.arm(cfg, token, chat_id)
+            elif action in ("off", "disarm", "stop"):
+                ok, msg = True, SECURITY_MONITOR.disarm()
+            else:
+                ok, msg = False, "action must be on or off"
+            self._send_json({"ok": bool(ok), "message": msg})
+        elif path == "/api/mode":
+            mode = str(data.get("mode", "")).strip().lower()
+            if mode not in ("motion", "continuous"):
+                self._send_json({"error": "mode must be motion or continuous"}, status=400)
+                return
+            was_armed = SECURITY_MONITOR.is_armed()
+            SECURITY_MONITOR._record_mode = mode
+            try:
+                st = _atomic_json_read(SECURITY_STATE_PATH, {})
+                st["record_mode"] = mode
+                _atomic_json_write(SECURITY_STATE_PATH, st, prefix="secst_", mode=0o644)
+            except Exception as e:
+                print(f"[panel mode save error] {e}", file=sys.stderr, flush=True)
+            msg = f"Record mode: {mode.upper()}"
+            if was_armed:
+                SECURITY_MONITOR.disarm()
+                ok, _ = SECURITY_MONITOR.arm(cfg, cfg.get("TELEGRAM_BOT_TOKEN", ""), cfg.get("TELEGRAM_CHAT_ID", ""))
+                msg += " (restarted to apply)" if ok else " (restart failed - check /security_on)"
+            self._send_json({"ok": True, "message": msg, "record_mode": mode})
+        elif path == "/api/notify":
+            enabled = bool(data.get("enabled", True))
+            SECURITY_MONITOR.set_notify(enabled)
+            self._send_json({"ok": True, "message": f"Notifications {'ON' if enabled else 'OFF'}", "notify": enabled})
+        else:
+            self._send_json({"error": "Unknown endpoint"}, status=404)
+
+
+def start_panel_api():
+    port = int(load_conf().get("PANEL_API_PORT", PANEL_API_PORT) or PANEL_API_PORT)
+    try:
+        srv = ThreadingHTTPServer((PANEL_API_BIND, port), _PanelApiHandler)
+        srv.daemon_threads = True
+        print(f"[panel] local control API on http://{PANEL_API_BIND}:{port}", file=sys.stderr, flush=True)
+        srv.serve_forever()
+    except Exception as e:
+        print(f"[panel] API error ({PANEL_API_BIND}:{port}): {e}", file=sys.stderr, flush=True)
+
+
 def main():
     cfg = load_conf()
     token = cfg.get("TELEGRAM_BOT_TOKEN", "")
@@ -4533,6 +4789,10 @@ def main():
         daemon=True,
     ).start()
 
+    # Offline control panel: localhost API + catch-up queue (works without internet)
+    threading.Thread(target=start_panel_api, daemon=True).start()
+    threading.Thread(target=notify_queue_worker, args=(token, chat_id), daemon=True).start()
+
     offset = load_offset()
     poll_backoff = 3
     while True:
@@ -4542,6 +4802,8 @@ def main():
                 params["offset"] = offset
             res = tg_api(token, "getUpdates", params, timeout=35)
             poll_backoff = 3
+            _TELEGRAM_ONLINE["ok"] = True
+            _TELEGRAM_ONLINE["ts"] = time.time()
             for upd in res.get("result", []):
                 uid = upd.get("update_id")
                 if uid is not None:
@@ -4555,10 +4817,12 @@ def main():
                 if msg:
                     handle_message(cfg, token, chat_id, msg)
         except urllib.error.HTTPError as e:
+            _TELEGRAM_ONLINE["ok"] = False
             _log_throttled("tg_http", f"[tg http error] {e.code} {e.reason}", min_interval=120)
             time.sleep(poll_backoff)
             poll_backoff = min(poll_backoff * 2, 30)
         except Exception as e:
+            _TELEGRAM_ONLINE["ok"] = False
             _log_throttled("tg_poll", f"[tg poll error] {e}", min_interval=120)
             time.sleep(poll_backoff)
             poll_backoff = min(poll_backoff * 2, 30)
