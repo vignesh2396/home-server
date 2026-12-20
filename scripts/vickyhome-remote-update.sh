@@ -14,4 +14,12 @@ fi
 export VICKYHOME_REPO="${REPO_DIR:-}"
 export VICKYHOME_TARGET_USER="${TARGET_USER:-}"
 
-exec bash "${REPO_DIR:?REPO_DIR missing in $CONF}/scripts/update.sh" --verify
+# Run a COPY of update.sh: the update itself does `git pull`, which would
+# rewrite the script while bash is still reading it (mixed old/new behavior).
+RUNNER="$(mktemp /tmp/vickyhome-update.XXXXXX.sh)"
+cp "${REPO_DIR:?REPO_DIR missing in $CONF}/scripts/update.sh" "$RUNNER"
+chmod +x "$RUNNER"
+bash "$RUNNER" --verify
+RC=$?
+rm -f "$RUNNER"
+exit $RC
