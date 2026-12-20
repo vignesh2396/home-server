@@ -1501,6 +1501,61 @@ class TestFullStackV19(unittest.TestCase):
             finally:
                 bot.NOTIFY_QUEUE_PATH = orig
 
+    def test_motion_confirmation_and_adaptive_thresholds(self):
+        bot = self.bot
+        # Stationary blob never confirms (static object / steady scene)
+        tracks, confirmed = [], []
+        for _ in range(6):
+            tracks, confirmed = bot._update_motion_tracks(tracks, [(100, 100, 20, 20)])
+        self.assertEqual(confirmed, [])
+        self.assertEqual(len(tracks), 1)
+
+        # A steadily moving blob confirms after min frames + shift
+        tracks, results = [], []
+        for i in range(5):
+            tracks, confirmed = bot._update_motion_tracks(tracks, [(100 + i * 5, 100, 20, 20)])
+            results.append(bool(confirmed))
+        self.assertIn(True, results[2:])
+
+        # Erratic jumps (wind flicker) exceed max_dist -> new track each frame -> never confirmed
+        tracks, confirmed = [], []
+        for pos in (100, 400, 120, 500, 140):
+            tracks, confirmed = bot._update_motion_tracks(tracks, [(pos, 100, 20, 20)])
+        self.assertEqual(confirmed, [])
+
+        # Two blobs are tracked independently
+        tracks, confirmed = [], []
+        for i in range(4):
+            tracks, confirmed = bot._update_motion_tracks(
+                tracks, [(100 + i * 4, 100, 20, 20), (300 - i * 4, 200, 20, 20)]
+            )
+        self.assertEqual(len(confirmed), 2)
+
+        # Bright light: stricter foreground cutoff and bigger blobs; dark: bigger blobs
+        self.assertEqual(bot._adaptive_fg_threshold(200), (230, 1.5))
+        self.assertEqual(bot._adaptive_fg_threshold(20), (200, 2.0))
+        self.assertEqual(bot._adaptive_fg_threshold(120), (200, 1.0))
+        self.assertEqual(bot._adaptive_fg_threshold("bad"), (200, 1.0))
+
+        # Tone-mapping strength grows away from mid-gray
+        self.assertAlmostEqual(bot._tone_strength(128), 0.15, places=2)
+        self.assertGreater(bot._tone_strength(250), bot._tone_strength(128))
+        self.assertGreater(bot._tone_strength(5), bot._tone_strength(128))
+        self.assertEqual(bot._tone_strength("bad"), 0.15)
+
+        # v4l2 control parsing finds only the auto-lighting controls
+        listing = (
+            "             brightness 0x00980900 (int)    : min=0 max=255 step=1 default=128 value=128\n"
+            "          backlight_compensation 0x0098091c (int)    : min=0 max=2 step=1 default=1 value=1\n"
+            "                 exposure_auto 0x009a0901 (menu)   : min=0 max=3 default=3 value=3\n"
+            "          exposure_auto_priority 0x009a0903 (bool)   : default=1 value=1\n"
+        )
+        self.assertEqual(
+            bot._supported_ctrls(listing),
+            {"backlight_compensation", "exposure_auto", "exposure_auto_priority"},
+        )
+        self.assertEqual(bot._supported_ctrls(""), set())
+
     def test_night_detection_params(self):
         bot = self.bot
         self.assertEqual(bot._night_detection_params(80), (False, 1.0, True))
