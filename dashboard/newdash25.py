@@ -129,6 +129,7 @@ DEFAULT_CONFIG = {
     "pages_enabled": ["main", "sky", "flight"],
     "page_cycle_seconds": 180,
     "extra_page_display_seconds": 15,
+    "LOCATION_TTL_HOURS": 24,
     "thought_categories": ["motivation", "discipline", "learning", "technology", "life", "tamil"],
     "night_mode": {
         "enabled": True,
@@ -273,6 +274,41 @@ def save_config_atomic(cfg_obj=None):
             return False
 
 
+LOCATION_OVERRIDE_PATH = os.path.join(CACHE_DIR, "location_override.json")
+
+
+def effective_location(cfg=None):
+    """Current location: a fresh shared override (TTL) or the configured home.
+
+    Returns (lat, lon, name). The override is written by /api/location
+    (Telegram location pin or the Phone Remote button) so the radar follows
+    the user while travelling; it expires after LOCATION_TTL_HOURS.
+    """
+    cfg = cfg or CONFIG
+    try:
+        home = (
+            float(cfg.get("latitude", 13.0827)),
+            float(cfg.get("longitude", 80.2707)),
+            str(cfg.get("location_name", "Home")),
+        )
+    except (TypeError, ValueError):
+        home = (13.0827, 80.2707, "Home")
+    try:
+        with open(LOCATION_OVERRIDE_PATH, "r", encoding="utf-8") as f:
+            ov = json.load(f)
+        lat, lon = float(ov["lat"]), float(ov["lon"])
+        ts = float(ov.get("ts", 0))
+        ttl_raw = cfg.get("LOCATION_TTL_HOURS", 24)
+        ttl_h = 24.0 if ttl_raw is None else float(ttl_raw)  # 0 = never expires
+        if ttl_h > 0 and time.time() - ts > ttl_h * 3600:
+            return home
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return home
+        return (lat, lon, str(ov.get("name") or f"Shared {lat:.2f},{lon:.2f}"))
+    except Exception:
+        return home
+
+
 def validate_config(cfg):
     """Warn about invalid dashboard config values and repair what is safe. Returns the issue list."""
     issues = []
@@ -369,6 +405,13 @@ def validate_config(cfg):
             float(cfg.get(key))
         except (TypeError, ValueError):
             warn(f"{key} is not numeric ({cfg.get(key)!r})")
+
+    try:
+        if float(cfg.get("LOCATION_TTL_HOURS", 24)) < 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        warn(f"LOCATION_TTL_HOURS {cfg.get('LOCATION_TTL_HOURS')!r} is invalid - using 24")
+        cfg["LOCATION_TTL_HOURS"] = 24
 
     return issues
 
@@ -1156,17 +1199,7 @@ def download_weather_icons():
             except Exception:
                 pass
 
-def weather_worker():
-    headers = {"User-Agent": "Mozilla/5.0"}
-    download_weather_icons()
-
-    cached = load_cache("weather")
-    if cached:
-        with STATE.lock:
-            STATE.weather.update(cached)
-
-    lat = CONFIG["latitude"]
-    lon = CONFIG["longitude"]
+def _weather_urls(lat, lon):
     weather_url = (
         f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
         "&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m"
@@ -1178,11 +1211,25 @@ def weather_worker():
         f"https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={lon}"
         "&current=european_aqi,us_aqi,pm2_5"
     )
+    return weather_url, aqi_url
+
+
+def weather_worker():
+    headers = {"User-Agent": "Mozilla/5.0"}
+    download_weather_icons()
+
+    cached = load_cache("weather")
+    if cached:
+        with STATE.lock:
+            STATE.weather.update(cached)
+
     fail_backoff = 30
 
     while True:
         sleep_sec = 900
         try:
+            lat_now, lon_now, _loc_now = effective_location()
+            weather_url, aqi_url = _weather_urls(lat_now, lon_now)
             r = HTTP_SESSION.get(weather_url, headers=headers, timeout=(5, 10))
             r.raise_for_status()
             data = r.json()
@@ -2423,8 +2470,8 @@ def flights_worker():
             radius_km = round(radius_nm * 1.852, 1)
         scan_nm = max(6, int(math.ceil(radius_km / 1.852)) + 1)
         max_alt_ft = int(f_cfg.get("max_altitude_ft", 50000))
-        lat = float(CONFIG.get("latitude", 13.0827))
-        lon = float(CONFIG.get("longitude", 80.2707))
+        # Follows a shared location override (24 h TTL) while travelling
+        lat, lon, _loc_name = effective_location()
 
         try:
             try:
@@ -2786,8 +2833,7 @@ def space_worker():
             continue
 
         now = time.time()
-        lat = float(CONFIG.get("latitude", 13.0827))
-        lon = float(CONFIG.get("longitude", 80.2707))
+        lat, lon, _loc_name = effective_location()
         min_el = float(s_cfg.get("min_max_el_deg", 25.0))
 
         if now - last_pass_check >= 1800:
@@ -3246,7 +3292,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/flights":
             with STATE.lock:
                 payload = {
-                    "location": CONFIG.get("location_name", "Chennai"),
+                    "location": effective_location()[2],
                     "radius_km": CONFIG.get("flights", {}).get("radius_km", 10),
                     "radius_nm": CONFIG.get("flights", {}).get("radius_nm", 5.4),
                     "flights": list(STATE.flights),
@@ -3258,7 +3304,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/sky":
             with STATE.lock:
                 payload = {
-                    "location": CONFIG.get("location_name", "Chennai"),
+                    "location": effective_location()[2],
                     "space": dict(STATE.space),
                 }
             self._send_json(payload)
@@ -3291,6 +3337,20 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
             self._send_json({"events": raw_ev, "upcoming": upcoming})
             return
 
+        if parsed.path == "/api/location":
+            lat, lon, name = effective_location()
+            override = False
+            try:
+                with open(LOCATION_OVERRIDE_PATH, "r", encoding="utf-8") as f:
+                    override = json.load(f).get("lat") is not None
+            except Exception:
+                override = False
+            self._send_json({
+                "lat": lat, "lon": lon, "name": name, "override": override,
+                "ttl_hours": CONFIG.get("LOCATION_TTL_HOURS", 24),
+            })
+            return
+
         if parsed.path == "/api/config":
             self._send_json({"config": get_redacted_config()})
             return
@@ -3309,7 +3369,7 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
                 w = dict(STATE.weather)
                 payload = {
                     "version": DASHBOARD_VERSION,
-                    "location": CONFIG.get("location_name", "Chennai"),
+                    "location": effective_location()[2],
                     "active_page": cur_p,
                     "active_page_name": page_names[cur_p] if 0 <= cur_p < len(page_names) else "Main",
                     "rotation_paused": STATE.rotation_paused,
@@ -3484,6 +3544,14 @@ class PhoneControlHandler(BaseHTTPRequestHandler):
     <div class="card">
       <h2>Live Wall Preview <span id="pvLbl" style="color:#64748B;font-size:0.72rem;">auto 5s</span></h2>
       <img id="pvImg" alt="wall preview" style="width:100%;border-radius:10px;border:1px solid #1E293B;background:#050912;min-height:120px;" />
+    </div>
+
+    <div class="card">
+      <h2>My Location <span id="locLbl" style="color:#64748B;font-size:0.72rem;">--</span></h2>
+      <div class="btn-row">
+        <button class="btn-green" onclick="shareLocation()">Use my location</button>
+        <button class="btn-muted" onclick="clearLocation()">Reset to home</button>
+      </div>
     </div>
 
     <div class="card">
@@ -3772,6 +3840,25 @@ document.getElementById('pvImg').onload = function() {{
 setInterval(refreshPreview, 5000);
 refreshPreview();
 
+// Dynamic location - radar/weather follow the shared position until the TTL expires
+async function refreshLocLbl() {{
+  try {{
+    const d = await (await fetch(apiUrl("location"))).json();
+    document.getElementById("locLbl").textContent = d.name + (d.override ? " (shared)" : " (home)");
+  }} catch (e) {{}}
+}}
+function shareLocation() {{
+  if (!navigator.geolocation) {{ showToast("Geolocation not available"); return; }}
+  navigator.geolocation.getCurrentPosition(
+    (pos) => postApi("location", {{lat: pos.coords.latitude, lon: pos.coords.longitude}}, refreshLocLbl),
+    (err) => showToast("Location error: " + err.message),
+    {{enableHighAccuracy: false, timeout: 10000}}
+  );
+}}
+function clearLocation() {{ postApi("location", {{clear: true}}, refreshLocLbl); }}
+setInterval(refreshLocLbl, 30000);
+refreshLocLbl();
+
 // Web Push notifications (requires HTTPS + browser support)
 function pushSupported() {{
   return "serviceWorker" in navigator && "PushManager" in window && window.isSecureContext;
@@ -3973,6 +4060,30 @@ refreshPushLbl();
             elif endpoint == "push/subscribe":
                 ok_p, msg_p, count_p = vickyhome_push.add_subscription(PUSH_SUBS_PATH, data)
                 resp = {"status": f"{msg_p} ({count_p})"} if ok_p else {"error": msg_p}
+            elif endpoint == "location":
+                if data.get("clear"):
+                    try:
+                        os.remove(LOCATION_OVERRIDE_PATH)
+                    except OSError:
+                        pass
+                    resp = {"status": "Location reset to home"}
+                else:
+                    try:
+                        lat_v = float(data.get("lat"))
+                        lon_v = float(data.get("lon"))
+                    except (TypeError, ValueError):
+                        lat_v = lon_v = None
+                    if lat_v is None:
+                        resp = {"error": "lat/lon required"}
+                    elif not (-90 <= lat_v <= 90 and -180 <= lon_v <= 180):
+                        resp = {"error": "lat/lon out of range"}
+                    else:
+                        nm = str(data.get("name") or f"Shared {lat_v:.2f},{lon_v:.2f}")[:40]
+                        tmp_p = f"{LOCATION_OVERRIDE_PATH}.tmp.{os.getpid()}"
+                        with open(tmp_p, "w", encoding="utf-8") as f:
+                            json.dump({"lat": lat_v, "lon": lon_v, "name": nm, "ts": time.time()}, f)
+                        os.replace(tmp_p, LOCATION_OVERRIDE_PATH)
+                        resp = {"status": f"Location set to {nm}"}
             elif endpoint == "push/test":
                 sent_p = send_push_to_all("vickyhome test", "Push notifications are working!", "/")
                 resp = {"status": f"Sent to {sent_p} device(s)"} if sent_p else {
@@ -4580,7 +4691,7 @@ class DashboardApp:
         self.lbl_date = tk.Label(self.card_clock, text="Saturday, 24 October", font=("DejaVu Sans", 15), bg=self.theme["card_bg"], fg=self.theme["fg"])
         self.lbl_date.place(x=16, y=78)
 
-        loc_text = safe_tcl(f"LOCATION: {CONFIG['location_name']}")
+        loc_text = safe_tcl(f"LOCATION: {effective_location()[2]}")
         self.lbl_location = tk.Label(self.card_clock, text=loc_text, font=("DejaVu Sans", 12, "bold"), bg=self.theme["card_bg"], fg=self.theme["fg_sub"])
         self.lbl_location.place(x=16, y=108)
 
@@ -4997,6 +5108,7 @@ class DashboardApp:
             self.lbl_ampm.config(text=now.strftime("%p"))
 
         self.lbl_date.config(text=now.strftime("%A, %d %B"))
+        self.lbl_location.config(text=safe_tcl(f"LOCATION: {effective_location()[2]}"))
 
         d_num = now.timetuple().tm_yday
         is_leap = (now.year % 4 == 0 and now.year % 100 != 0) or (now.year % 400 == 0)
@@ -5926,8 +6038,7 @@ class DashboardApp:
         mh = self.flight_map_h
         c.delete("all")
 
-        home_lat = float(CONFIG.get("latitude", 13.0827))
-        home_lon = float(CONFIG.get("longitude", 80.2707))
+        home_lat, home_lon, _loc_name = effective_location()
 
         if fl is not None:
             dt = max(0.0, min(25.0, time.time() - fl.get("fetched_at", time.time())))
@@ -6673,7 +6784,7 @@ class DashboardApp:
                 CONFIG.clear()
                 CONFIG.update(fresh)
         refresh_events_state()
-        self.lbl_location.config(text=safe_tcl(f"LOCATION: {CONFIG.get('location_name', 'Chennai')}"))
+        self.lbl_location.config(text=safe_tcl(f"LOCATION: {effective_location()[2]}"))
         pref = str(CONFIG.get("theme", "auto")).lower()
         if pref in ("day", "evening", "night", "oled"):
             STATE.night_mode_active = (pref == "night")
