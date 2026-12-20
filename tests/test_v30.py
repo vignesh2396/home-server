@@ -1445,11 +1445,26 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(bot.extract_ai_actions("try [[ACTION:rm_rf]] instead")[1], [])
         _, actions = bot.extract_ai_actions("[[ACTION:update]] and [[ACTION:update]]")
         self.assertEqual(actions, ["update"])
-        # Every action is described, confirmable and either internal or sudo-backed
+        # Every action is described, confirmable and either internal or request-backed
         for name, spec in bot.REMOTE_ACTIONS.items():
             self.assertTrue(spec.get("label"), name)
             self.assertTrue(spec.get("confirm"), name)
-            self.assertTrue(spec.get("internal") or spec.get("sudo"), name)
+            self.assertTrue(spec.get("internal") or spec.get("request"), name)
+
+        # Request-backed actions only write a request file (the root dispatcher runs it)
+        with tempfile.TemporaryDirectory() as td:
+            orig = bot.OPS_REQUEST_PATH
+            try:
+                bot.OPS_REQUEST_PATH = os.path.join(td, "ops_request.json")
+                msg = bot._run_remote_action("backup")
+                self.assertIn("queued", msg)
+                with open(bot.OPS_REQUEST_PATH, encoding="utf-8") as f:
+                    req = json.load(f)
+                self.assertEqual(req["action"], "backup")
+                self.assertIn("ts", req)
+                self.assertIn("Unknown action", bot._run_remote_action("nope"))
+            finally:
+                bot.OPS_REQUEST_PATH = orig
         # Menus contain every action
         kb = json.dumps(bot.build_ops_menu_keyboard())
         for name in bot.REMOTE_ACTIONS:

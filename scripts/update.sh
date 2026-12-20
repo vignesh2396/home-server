@@ -172,7 +172,9 @@ for unit in \
     vickyhome-ai-healer.timer \
     vickyhome-update.service \
     vickyhome-cleanup.service \
-    vickyhome-reboot.service; do
+    vickyhome-reboot.service \
+    vickyhome-ops.service \
+    vickyhome-ops.path; do
     install -m 0644 "${REPO_DIR}/systemd/${unit}" "/etc/systemd/system/${unit}"
 done
 if [ ! -f /etc/vickyhome-technews.json ] && [ -f "${REPO_DIR}/config/vickyhome-technews.json.example" ]; then
@@ -180,19 +182,10 @@ if [ ! -f /etc/vickyhome-technews.json ] && [ -f "${REPO_DIR}/config/vickyhome-t
 fi
 install -m 0644 "${REPO_DIR}/udev/99-usb-webcam-power.rules" /etc/udev/rules.d/99-usb-webcam-power.rules
 udevadm control --reload-rules 2>/dev/null || true
+install -m 0755 "${REPO_DIR}/scripts/vickyhome-ops-dispatch.sh" /usr/local/bin/vickyhome-ops-dispatch.sh
+rm -f /etc/sudoers.d/vickyhome-bot
 systemctl daemon-reload
-
-# Exact per-action sudo rules for the remote ops menu (one command each, no wildcards)
-if id -u vickybot >/dev/null 2>&1; then
-    cat > /etc/sudoers.d/vickyhome-bot <<'EOF'
-vickybot ALL=(root) NOPASSWD: /usr/bin/systemctl start vickyhome-update.service, /usr/bin/systemctl start vickyhome-cleanup.service, /usr/bin/systemctl start vickyhome-reboot.service, /usr/bin/systemctl start vickyhome-backup.service, /usr/bin/systemctl restart vickyhome-telegram-bot.service
-EOF
-    chmod 0440 /etc/sudoers.d/vickyhome-bot
-    if ! visudo -c -f /etc/sudoers.d/vickyhome-bot >/dev/null 2>&1; then
-        rm -f /etc/sudoers.d/vickyhome-bot
-        echo "  ! sudoers rule invalid - remote ops actions will be denied."
-    fi
-fi
+systemctl enable --now vickyhome-ops.path 2>/dev/null || true
 
 echo "[5/5] Restarting updated background services..."
 systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.service || true
