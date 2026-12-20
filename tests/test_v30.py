@@ -1436,6 +1436,30 @@ class TestFullStackV19(unittest.TestCase):
         self.assertIn("121s", bot._clip_caption_part("Security Clip", 2, 121.4))
         self.assertEqual(bot._clip_caption_part("Security Clip", 0, None), "Security Clip")
 
+    def test_remote_ops_helpers(self):
+        bot = self.bot
+        # Only allowlisted actions can be extracted from AI text
+        clean, actions = bot.extract_ai_actions("Camera looks stuck. [[ACTION:reload_camera]]")
+        self.assertEqual(actions, ["reload_camera"])
+        self.assertNotIn("ACTION", clean)
+        self.assertEqual(bot.extract_ai_actions("try [[ACTION:rm_rf]] instead")[1], [])
+        _, actions = bot.extract_ai_actions("[[ACTION:update]] and [[ACTION:update]]")
+        self.assertEqual(actions, ["update"])
+        # Every action is described, confirmable and either internal or sudo-backed
+        for name, spec in bot.REMOTE_ACTIONS.items():
+            self.assertTrue(spec.get("label"), name)
+            self.assertTrue(spec.get("confirm"), name)
+            self.assertTrue(spec.get("internal") or spec.get("sudo"), name)
+        # Menus contain every action
+        kb = json.dumps(bot.build_ops_menu_keyboard())
+        for name in bot.REMOTE_ACTIONS:
+            self.assertIn(f"ops:ask:{name}", kb)
+        self.assertIn("ops:run:update", json.dumps(bot.build_ops_confirm_keyboard("update")))
+        # AI context is compact and contains no credentials
+        ctx = bot.build_ai_context()
+        self.assertLessEqual(len(ctx), 2000)
+        self.assertNotIn("TELEGRAM_BOT_TOKEN", ctx)
+
     def test_offline_notify_queue_and_panel_helpers(self):
         bot = self.bot
         # Offline failures are recognized, other errors are not

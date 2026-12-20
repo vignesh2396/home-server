@@ -1,0 +1,9 @@
+[Unit]
+Description=Remote update of homeserver_2026 (pull, deploy, verify, auto-rollback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+ExecStart=/usr/local/bin/vickyhome-remote-update.sh

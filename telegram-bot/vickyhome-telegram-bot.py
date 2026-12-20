@@ -185,6 +185,7 @@ BOT_COMMANDS = [
     {"command": "adguard", "description": "AdGuard Home ad-blocking stats"},
     {"command": "technews", "description": "Latest Tech/AI/OSS news digest (hourly push)"},
     {"command": "trending", "description": "Top GitHub repos of the week"},
+    {"command": "ops", "description": "Remote maintenance menu (update, backup, reboot...)"},
     {"command": "top", "description": "Top CPU processes"},
     {"command": "clear", "description": "Clear AI conversation memory"},
     {"command": "help", "description": "Show available commands"},
@@ -2344,7 +2345,8 @@ def cmd_help(_cfg):
         "/brightness <20-100> - Adjust wall screen brightness\n"
         "/timer <mins|cancel> - Start/cancel wall countdown timer\n"
         "/night <on|off|toggle> - Minimal Night Clock screen\n"
-        "/radar [5|10|25|50|100|in|out] - Flight radar range & zoom\n\n"
+        "/radar [5|10|25|50|100|in|out] - Flight radar range & zoom\n"
+        "/ops - Remote maintenance menu (update, backup, cleanup, reload camera, restart, reboot)\n\n"
         "Security Camera (Auto-detect: external USB webcam, then built-in):\n"
         "/security_on (or send 'security') - Arm motion & person detection\n"
         "/security_off - Disarm monitoring & turn camera off\n"
@@ -4179,8 +4181,11 @@ AI_HISTORY = deque(maxlen=6)
 AI_SYSTEM_PROMPT = (
     "You are a helpful, concise personal AI assistant running on the user's "
     "vickyhome Telegram bot. Keep replies clear and under 1500 characters unless "
-    "more detail is asked for. You have no access to server files, passwords, "
-    "IP addresses, or shell commands."
+    "more detail is asked for. You may receive a SERVER CONTEXT block with real "
+    "machine data - use it to diagnose problems. You cannot run commands yourself. "
+    "If a maintenance action would help, end your reply with exactly one marker "
+    "[[ACTION:<name>]] where <name> is one of: update, backup, cleanup, reload_camera, "
+    "restart_bot, reboot. The user must confirm before it runs. Never invent other actions."
 )
 
 
@@ -4211,7 +4216,15 @@ def ask_gemini(cfg, prompt):
         if m and m not in models:
             models.append(m)
 
-    contents = list(AI_HISTORY) + [{"role": "user", "parts": [{"text": prompt}]}]
+    prompt_sent = prompt
+    if str(cfg.get("AI_SYSTEM_CONTEXT", "1")).strip() != "0":
+        try:
+            ctx_txt = build_ai_context()
+        except Exception:
+            ctx_txt = ""
+        if ctx_txt:
+            prompt_sent = prompt + "\n\n[SERVER CONTEXT - real data from this machine]\n" + ctx_txt
+    contents = list(AI_HISTORY) + [{"role": "user", "parts": [{"text": prompt_sent}]}]
     payload = {
         "systemInstruction": {"parts": [{"text": AI_SYSTEM_PROMPT}]},
         "contents": contents,
@@ -4377,6 +4390,9 @@ def handle_message(cfg, token, owner_chat_id, msg):
         reply = cmd_technews(cfg, rest)
     elif head == "/radar":
         reply = cmd_radar(cfg, rest)
+    elif head in ("/ops", "/maintenance"):
+        reply = "Remote ops - choose an action (allowlisted, confirmation required):"
+        reply_markup = build_ops_menu_keyboard()
     elif head == "/cinema":
         reply = "Projector Cinema is not part of this lean profile (archived, not installed)."
     elif head == "/ai":
@@ -4397,8 +4413,44 @@ def handle_message(cfg, token, owner_chat_id, msg):
         except Exception:
             pass
         reply = ask_gemini(cfg, ai_prompt)
+        reply, ai_actions = extract_ai_actions(reply)
+        if ai_actions:
+            reply_markup = build_ops_confirm_keyboard(ai_actions[0])
+            if not reply:
+                reply = f"Suggested action: {REMOTE_ACTIONS[ai_actions[0]]['label']}"
 
     send_message(token, owner_chat_id, reply, reply_markup=reply_markup)
+
+
+def _handle_ops_callback(token, owner_chat_id, cbq, data):
+    """Inline buttons for the remote ops menu (owner-only guard already passed)."""
+    cb_id = cbq.get("id", "")
+    msg_id = (cbq.get("message") or {}).get("message_id")
+    if data == "ops:cancel":
+        answer_callback(token, cb_id, "Canceled")
+        if msg_id is not None:
+            edit_message(token, owner_chat_id, msg_id, "Action canceled.")
+        return
+    parts = data.split(":", 2)
+    if len(parts) != 3:
+        answer_callback(token, cb_id, "Bad action")
+        return
+    _, step, action = parts
+    spec = REMOTE_ACTIONS.get(action)
+    if spec is None:
+        answer_callback(token, cb_id, "Not allowed")
+        return
+    if step == "ask":
+        answer_callback(token, cb_id, "Confirm below")
+        send_message(token, owner_chat_id, spec["confirm"], reply_markup=build_ops_confirm_keyboard(action))
+    elif step == "run":
+        answer_callback(token, cb_id, f"Running: {spec['label']}")
+        if msg_id is not None:
+            edit_message(token, owner_chat_id, msg_id, f"\u23f3 {spec['label']}...")
+        result = _run_remote_action(action)
+        send_message(token, owner_chat_id, result)
+    else:
+        answer_callback(token, cb_id, "Unknown step")
 
 
 def handle_callback_query(cfg, token, owner_chat_id, cbq):
@@ -4416,6 +4468,10 @@ def handle_callback_query(cfg, token, owner_chat_id, cbq):
         or frm.get("is_bot", False)
     ):
         answer_callback(token, cb_id, "Unauthorized")
+        return
+
+    if data.startswith("ops:"):
+        _handle_ops_callback(token, owner_chat_id, cbq, data)
         return
 
     msg_id = msg.get("message_id")
@@ -4480,6 +4536,170 @@ def _send_scheduled_report(token, chat_id, text, label):
             print(f"[{label} send error attempt={attempt + 1}] {e}", file=sys.stderr, flush=True)
             time.sleep(5)
     sys.exit(1)
+
+
+# ================= REMOTE OPS (allowlisted actions + AI context) =================
+# The AI can only ever trigger these reviewed actions - never arbitrary commands.
+REMOTE_ACTIONS = {
+    "update": {
+        "label": "Update laptop",
+        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-update.service"],
+        "confirm": "Pull and deploy the latest version on the laptop? Tests run afterwards and it auto-rolls back on failure.",
+    },
+    "backup": {
+        "label": "Backup configs",
+        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-backup.service"],
+        "confirm": "Run the config backup now?",
+    },
+    "cleanup": {
+        "label": "Disk cleanup",
+        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-cleanup.service"],
+        "confirm": "Run the safe disk cleanup now?",
+    },
+    "reload_camera": {
+        "label": "Reload camera",
+        "internal": True,
+        "confirm": "Disarm and re-arm the security camera?",
+    },
+    "restart_bot": {
+        "label": "Restart bot",
+        "sudo": ["/usr/bin/systemctl", "restart", "vickyhome-telegram-bot.service"],
+        "confirm": "Restart the Telegram bot service? It reconnects in a few seconds.",
+    },
+    "reboot": {
+        "label": "Reboot laptop",
+        "sudo": ["/usr/bin/systemctl", "start", "vickyhome-reboot.service"],
+        "confirm": "Reboot the laptop now? The bot stays offline until it boots again.",
+    },
+}
+
+_ACTION_RE = re.compile(r"\[\[ACTION:([a-z_]+)\]\]", re.IGNORECASE)
+
+
+def extract_ai_actions(text):
+    """Split AI text into (clean_text, [allowlisted actions])."""
+    actions = []
+    for m in _ACTION_RE.finditer(text or ""):
+        act = m.group(1).lower()
+        if act in REMOTE_ACTIONS and act not in actions:
+            actions.append(act)
+    return _ACTION_RE.sub("", text or "").strip(), actions
+
+
+def build_ops_menu_keyboard():
+    keys = list(REMOTE_ACTIONS.keys())
+    rows = []
+    for i in range(0, len(keys), 2):
+        rows.append([{"text": REMOTE_ACTIONS[k]["label"], "callback_data": f"ops:ask:{k}"} for k in keys[i:i + 2]])
+    return {"inline_keyboard": rows}
+
+
+def build_ops_confirm_keyboard(action):
+    spec = REMOTE_ACTIONS.get(action) or {}
+    return {
+        "inline_keyboard": [[
+            {"text": f"\u25b6 Run: {spec.get('label', action)}", "callback_data": f"ops:run:{action}"},
+            {"text": "\u2716 Cancel", "callback_data": "ops:cancel"},
+        ]]
+    }
+
+
+def _run_remote_action(action):
+    """Execute one allowlisted remote action. Returns a result string."""
+    spec = REMOTE_ACTIONS.get(action)
+    if not spec:
+        return "Unknown action."
+    if spec.get("internal"):
+        try:
+            SECURITY_MONITOR.disarm()
+            cfg = load_conf()
+            ok, msg = SECURITY_MONITOR.arm(cfg, cfg.get("TELEGRAM_BOT_TOKEN", ""), cfg.get("TELEGRAM_CHAT_ID", ""))
+            return ("Camera reloaded.\n" if ok else "Camera reload failed: ") + msg[:300]
+        except Exception as e:
+            return f"Camera reload error: {e}"
+    try:
+        res = subprocess.run(
+            ["sudo", "-n"] + spec["sudo"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
+        )
+        if res.returncode == 0:
+            extra = " The result will arrive as a message when it finishes." if action == "update" else ""
+            return f"{spec['label']}: started.{extra}"
+        low = (res.stdout or "").lower()
+        if "password is required" in low or "a terminal is required" in low:
+            return f"{spec['label']}: permission denied - re-run install.sh to add the sudo rule."
+        out = (res.stdout or "").strip().splitlines()[-1:] or ["failed"]
+        return f"{spec['label']}: failed ({out[0][:200]})"
+    except Exception as e:
+        return f"{spec['label']}: error ({e})"
+
+
+def build_ai_context():
+    """Compact factual context about this machine for /ai (no news, no credentials)."""
+    lines = []
+    try:
+        cams = sorted(glob.glob("/dev/v4l/by-id/*-video-index0")) or sorted(glob.glob("/dev/video*"))
+        lines.append(f"Camera: {os.path.basename(cams[0]) if cams else 'none detected'} ({len(cams)} node(s))")
+    except Exception:
+        pass
+    try:
+        mon = SECURITY_MONITOR
+        with mon._frame_lock:
+            age = (time.time() - mon._latest_ts) if mon._latest_ts else None
+        lines.append(
+            f"Security: armed={mon.is_armed()} notify={mon.get_notify()} mode={getattr(mon, '_record_mode', '?')}"
+            + (f" stream_age={age:.0f}s" if age else "")
+        )
+    except Exception:
+        pass
+    try:
+        mem = read_memory()
+        du = shutil.disk_usage(_STATE_BASE)
+        lines.append(f"RAM: {mem.get('used_mb', '?')}/{mem.get('total_mb', '?')} MB | Disk free: {du.free // (1024 ** 3)} GB")
+    except Exception:
+        pass
+    try:
+        with open("/proc/uptime", "r", encoding="utf-8") as f:
+            lines.append(f"Uptime: {int(float(f.read().split()[0]) // 60)} min")
+    except Exception:
+        pass
+    try:
+        st = _atomic_json_read(os.path.join(_STATE_BASE, "update_status.json"), {})
+        if isinstance(st, dict) and st:
+            when = datetime.datetime.fromtimestamp(float(st.get("ts", 0))).strftime("%d %b %H:%M")
+            lines.append(f"Last update: {'OK' if st.get('ok') else 'FAILED'} at {when} - {str(st.get('message', ''))[:120]}")
+    except Exception:
+        pass
+    try:
+        if os.path.exists(SECURITY_LOG_PATH):
+            with open(SECURITY_LOG_PATH, "r", encoding="utf-8", errors="ignore") as fh:
+                tail = fh.readlines()[-5:]
+            if tail:
+                lines.append("Recent security events:")
+                lines.extend("  " + ln.strip()[:160] for ln in tail)
+    except Exception:
+        pass
+    return "\n".join(lines)[:2000]
+
+
+def report_last_update(token, chat_id):
+    """Announce an update that finished while the bot was restarting (once)."""
+    path = os.path.join(_STATE_BASE, "update_status.json")
+    st = _atomic_json_read(path, {})
+    if not isinstance(st, dict) or st.get("reported"):
+        return
+    try:
+        ts = float(st.get("ts", 0))
+    except (TypeError, ValueError):
+        return
+    if time.time() - ts > 2 * 3600:
+        return
+    try:
+        send_message(token, chat_id, f"\U0001F504 Update result: {st.get('message', '?')}")
+        st["reported"] = True
+        _atomic_json_write(path, st, prefix="updst_", mode=0o644)
+    except Exception:
+        pass
 
 
 # ================= OFFLINE CONTROL PANEL (local API + notification queue) =================
@@ -4770,6 +4990,9 @@ def main():
             send_message(token, chat_id, "vickyhome is back online!\nSend /status or /help.")
     except Exception:
         pass
+
+    # If an update finished while the bot was restarting, announce its result once.
+    threading.Thread(target=report_last_update, args=(token, chat_id), daemon=True).start()
 
     threading.Thread(
         target=flight_alert_worker,

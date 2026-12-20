@@ -52,6 +52,7 @@ Notifications: `/security_notify on|off` toggles Telegram messages at runtime (p
 | `TECH_NEWS_*` | `MAX_PER_RUN`, `MAX_PER_FEED`, `MAX_AGE_HOURS`, `QUIET_HOURS`, `INCLUDE`, `EXCLUDE` |
 | `SECURITY_NIGHT_AUTO`, `SECURITY_DARK_LUMA` | Low-light detection (defaults `1`, `40`) |
 | `PANEL_API_PORT` | Local control API for the desktop panel (default `8766`, binds 127.0.0.1) |
+| `AI_SYSTEM_CONTEXT` | `1` (default) lets `/ai` see a compact server context - no news, no credentials |
 
 ## `/etc/vickyhome-technews.json`
 
