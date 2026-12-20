@@ -1000,6 +1000,17 @@ class TestFullStackV19(unittest.TestCase):
         help_txt = self.bot.cmd_help(bot_cfg)
         self.assertNotIn("/cinema", help_txt)
         self.assertIn("/menu", help_txt)
+        # Map math for the animated flight map (Web Mercator + zoom choice)
+        self.assertEqual(self.bot._latlon_to_world_px(0, 0, 0), (128.0, 128.0))
+        x, y = self.bot._latlon_to_world_px(0, 180, 1)
+        self.assertAlmostEqual(x, 512.0)
+        self.assertAlmostEqual(y, 256.0)
+        z_wide = self.bot._pick_map_zoom(50, 13.08)
+        z_close = self.bot._pick_map_zoom(2, 13.08)
+        self.assertGreater(z_close, z_wide)          # smaller area -> closer zoom
+        self.assertTrue(8 <= z_wide <= 17 and 8 <= z_close <= 17)
+        self.assertEqual(self.bot._pick_map_zoom(10, 13.08, min_z=12, max_z=12), 12)
+
         # Flight alert location card renders a real JPEG (home + aircraft direction/distance)
         card = self.bot.render_flight_location_card(
             {"callsign": "TEST123", "dist_km": 4.2, "compass": "NE", "alt_ft": 12000,
