@@ -4827,24 +4827,29 @@ def build_ai_context():
     return "\n".join(lines)[:2000]
 
 
-def report_last_update(token, chat_id):
-    """Announce an update that finished while the bot was restarting (once)."""
+def report_last_update(token, chat_id, attempts=8, delay=15):
+    """Announce an update that finished while the bot was restarting.
+
+    update.sh writes the result AFTER it restarts the bot, so retry briefly
+    instead of checking only once at startup.
+    """
     path = os.path.join(_STATE_BASE, "update_status.json")
-    st = _atomic_json_read(path, {})
-    if not isinstance(st, dict) or st.get("reported"):
-        return
-    try:
-        ts = float(st.get("ts", 0))
-    except (TypeError, ValueError):
-        return
-    if time.time() - ts > 2 * 3600:
-        return
-    try:
-        send_message(token, chat_id, f"\U0001F504 Update result: {st.get('message', '?')}")
-        st["reported"] = True
-        _atomic_json_write(path, st, prefix="updst_", mode=0o644)
-    except Exception:
-        pass
+    for _attempt in range(max(1, int(attempts))):
+        st = _atomic_json_read(path, {})
+        if isinstance(st, dict) and not st.get("reported"):
+            try:
+                ts = float(st.get("ts", 0))
+            except (TypeError, ValueError):
+                ts = 0.0
+            if time.time() - ts <= 2 * 3600:
+                try:
+                    send_message(token, chat_id, f"\U0001F504 Update result: {st.get('message', '?')}")
+                    st["reported"] = True
+                    _atomic_json_write(path, st, prefix="updst_", mode=0o644)
+                except Exception:
+                    pass
+                return
+        time.sleep(delay)
 
 
 # ================= OFFLINE CONTROL PANEL (local API + notification queue) =================
