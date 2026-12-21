@@ -137,10 +137,9 @@ done
 
 echo "[4/5] Deploying updated scripts (user configs & secrets untouched)..."
 install -m 0755 "${REPO_DIR}/dashboard/newdash25.py" "${TARGET_HOME}/newdash25.py"
-install -m 0755 "${REPO_DIR}/dashboard/vickyhome_media.py" "${TARGET_HOME}/vickyhome_media.py"
-install -m 0755 "${REPO_DIR}/dashboard/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_theme.py"
-install -m 0755 "${REPO_DIR}/dashboard/vickyhome_util.py" "${TARGET_HOME}/vickyhome_util.py"
-install -m 0755 "${REPO_DIR}/dashboard/vickyhome_push.py" "${TARGET_HOME}/vickyhome_push.py"
+for mod in "${REPO_DIR}"/dashboard/vickyhome_*.py; do
+    [ -f "$mod" ] && install -m 0755 "$mod" "${TARGET_HOME}/$(basename "$mod")"
+done
 install -m 0755 "${REPO_DIR}/dashboard/start_dashboard.sh" "${TARGET_HOME}/start_dashboard.sh"
 if [ -f "${REPO_DIR}/panel/security_panel.py" ]; then
     install -m 0755 "${REPO_DIR}/panel/security_panel.py" "${TARGET_HOME}/security_panel.py"
@@ -152,12 +151,13 @@ if [ -f "${REPO_DIR}/panel/security_panel.py" ]; then
         chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/.config/autostart/security-panel.desktop"
     fi
 fi
-chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/vickyhome_media.py" "${TARGET_HOME}/vickyhome_theme.py" "${TARGET_HOME}/vickyhome_util.py" "${TARGET_HOME}/vickyhome_push.py" "${TARGET_HOME}/start_dashboard.sh"
+chown "${TARGET_USER}:${TARGET_USER}" "${TARGET_HOME}"/vickyhome_*.py "${TARGET_HOME}/newdash25.py" "${TARGET_HOME}/start_dashboard.sh"
 
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-telegram-bot.py" /usr/local/bin/vickyhome-telegram-bot.py
-install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_news.py" /usr/local/bin/vickyhome_news.py
-install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_camera.py" /usr/local/bin/vickyhome_camera.py
-install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome_objects.py" /usr/local/bin/vickyhome_objects.py
+# Every sibling module (glob) - a newly added module can never be forgotten:
+for mod in "${REPO_DIR}"/telegram-bot/vickyhome_*.py; do
+    [ -f "$mod" ] && install -m 0755 "$mod" "/usr/local/bin/$(basename "$mod")"
+done
 install -m 0755 "${REPO_DIR}/telegram-bot/vickyhome-auth-alert.py" /usr/local/bin/vickyhome-auth-alert.py
 install -m 0755 "${REPO_DIR}/scripts/vickyhome-ai-healer.py" /usr/local/bin/vickyhome-ai-healer.py
 install -m 0755 "${REPO_DIR}/scripts/health_watchdog.sh" /usr/local/bin/health_watchdog.sh
@@ -206,16 +206,30 @@ systemctl try-restart vickyhome-telegram-bot.service vickyhome-auth-alert.servic
 
 if [ "$MODE" = "--verify" ]; then
     # Smoke check of the DEPLOYED files (the suite below runs from the repo and
-    # would not notice a module missing in /usr/local/bin).
+    # would not notice a module missing in /usr/local/bin). Glob so every
+    # importable vickyhome_* module is checked, including future ones.
     echo "[verify] Checking deployed bot modules..."
-    if ! sudo -u "$TARGET_USER" python3 -c "import sys; sys.path.insert(0, '/usr/local/bin'); import vickyhome_news, vickyhome_objects" 2>/tmp/vickyhome_import.log; then
+    cat > /tmp/vickyhome_import_check.py <<'PYEOF'
+import glob, importlib, os, sys
+sys.path.insert(0, "/usr/local/bin")
+mods = sorted(
+    os.path.splitext(os.path.basename(p))[0]
+    for p in glob.glob("/usr/local/bin/vickyhome_*.py")
+)
+mods = [m for m in mods if m.replace("_", "a").isalnum()]
+for m in mods:
+    importlib.import_module(m)
+print("deployed modules OK:", ", ".join(mods))
+PYEOF
+    if ! sudo -u "$TARGET_USER" python3 /tmp/vickyhome_import_check.py 2>/tmp/vickyhome_import.log; then
         cat /tmp/vickyhome_import.log 2>/dev/null || true
         echo "[verify] Deployed modules are broken - rolling back."
         do_rollback
         write_status 0 "Update FAILED - deployed modules could not be imported, rolled back"
-        rm -f /tmp/vickyhome_import.log
+        rm -f /tmp/vickyhome_import.log /tmp/vickyhome_import_check.py
         exit 1
     fi
+    tail -n 1 /tmp/vickyhome_import.log 2>/dev/null || true
     rm -f /tmp/vickyhome_import.log
 
     echo "[verify] Running the test suite as ${TARGET_USER}..."
