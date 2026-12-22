@@ -63,10 +63,15 @@ apt-get update -qq
 apt-get install -y -qq curl ca-certificates
 
 # 1. Ollama (official installer creates the ollama user + systemd service)
-if command -v ollama >/dev/null 2>&1; then
+# A partial download can leave a binary without the service unit - treat that as not installed.
+if command -v ollama >/dev/null 2>&1 && systemctl cat ollama.service >/dev/null 2>&1; then
     echo "[1/5] Ollama already installed: $(ollama --version 2>/dev/null | head -n1)"
 else
-    echo "[1/5] Installing Ollama..."
+    if command -v ollama >/dev/null 2>&1; then
+        echo "[1/5] Found a partial Ollama install (binary without service) - reinstalling..."
+    else
+        echo "[1/5] Installing Ollama..."
+    fi
     tmp_install="$(mktemp /tmp/ollama_install.XXXXXX.sh)"
     trap 'rm -f "$tmp_install"' EXIT
     curl -fsSL https://ollama.com/install.sh -o "$tmp_install"
