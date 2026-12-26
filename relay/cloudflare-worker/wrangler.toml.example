@@ -1,0 +1,25 @@
+# Copy to wrangler.toml before running `npx wrangler deploy`.
+# Do NOT commit wrangler.toml with real account IDs or secrets.
+
+name = "homeserver-blind-relay"
+main = "src/worker.js"
+compatibility_date = "2025-03-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_HUB", class_name = "RelayHub" }
+]
+
+# SQLite-backed Durable Objects (supported on Cloudflare Free Plan).
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayHub"]
+
+[vars]
+MAX_STREAMS_PER_HOST = "16"
+MAX_TOTAL_STREAMS = "128"
+# Set ONLY during local `wrangler dev` when testing without RELAY_TOKEN:
+# ALLOW_UNAUTH_LOCAL = "1"
+
+# Required secret (set via CLI, NEVER commit in this file):
+#   npx wrangler secret put RELAY_TOKEN
