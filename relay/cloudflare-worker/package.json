@@ -1,0 +1,14 @@
+{
+  "name": "homeserver-blind-relay",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Zero-dependency Cloudflare Workers + Durable Objects blind WebSocket relay (hs-relay/1) for homeserver_2026.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/relay.test.mjs"
+  }
+}
