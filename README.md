@@ -2,7 +2,7 @@
 
 Turn an old laptop into a complete self-hosted home server: a fullscreen **wall dashboard**, a hardened **Telegram ops bot**, an on-demand **USB security camera**, and an **AI auto-healer** - all designed to run comfortably on ~1 GB RAM with plain Python and systemd.
 
-This branch (`dev/lean-profile`) ships the **lean profile**: only the core features are installed and enabled by default. Everything else stays in the repository as **archived** code (see [Archived Features](#archived-features)) and can be re-enabled manually later.
+This repository ships the **lean profile** by default: only the core features are installed and enabled out of the box. Everything else stays in the repository as **archived** code (see [Archived Features](#archived-features)) and can be re-enabled manually later.
 
 ---
 
@@ -188,7 +188,7 @@ sudo reboot    # the dashboard autostarts with your desktop session
 **Step 9 - Verify**
 
 ```bash
-python3 tests/test_v30.py        # 16 automated tests
+python3 tests/test_v30.py        # 42 automated tests (+6 in test_relay_client.py)
 systemctl status vickyhome-telegram-bot vickyhome-watchdog.timer vickyhome-ai-healer.timer
 ```
 
@@ -479,9 +479,9 @@ homeserver_2026/
 │   ├── 99-usb-webcam-power.rules     # Webcam autosuspend fix
 │   └── 99-auto-usb-mount.rules       # ARCHIVED USB auto-mount
 ├── cinema/                          # ARCHIVED projector cinema
-├── tests/
-│   └── test_v30.py                  # 16 automated tests (Windows + Linux portable)
-└── docs/screenshots/                # Dashboard screenshots
+└── tests/
+    ├── test_v30.py                  # Automated tests (Windows + Linux portable)
+    └── test_relay_client.py         # Relay client tests
 ```
 
 ---
