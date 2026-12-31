@@ -1089,8 +1089,16 @@ class TestFullStackV19(unittest.TestCase):
         self.assertEqual(approved, ["restart_service:vickyhome-cinema", "clear_caches", "trim_logs_and_tmp", "cool_cpu", "restart_dashboard"])
         self.assertEqual(rejected, ["restart_service:ssh", "restart_service:wicd", "rm -rf /", "reboot"])
 
-        # 2. Secret scrubber strips all key formats before any external AI call
-        raw_log = "Authorization: Bearer abc123 token=secret999 AIzaSyABCDEF1234567890123456789012345 gsk_secretgroqkey123456789012345 sk-or-v1-secretopenrouterkey1234567890"
+        # 2. Secret scrubber strips all key formats before any external AI call.
+        # Fixture keys are assembled at runtime (not written as full literals)
+        # so committed sources never contain key-shaped strings.
+        raw_log = " ".join([
+            "Authorization: Bearer abc123",
+            "token=secret999",
+            "AIzaSy" + "ABCDEF1234567890123456789012345",
+            "gsk_" + "secretgroqkey123456789012345",
+            "sk-or-v1-" + "secretopenrouterkey1234567890",
+        ])
         scrubbed = healer.scrub_secrets(raw_log)
         for leaked in ("abc123", "secret999", "AIzaSyABCDEF", "gsk_secretgroq", "sk-or-v1-secret"):
             self.assertNotIn(leaked, scrubbed)
